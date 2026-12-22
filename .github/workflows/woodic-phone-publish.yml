@@ -20,71 +20,74 @@ jobs:
           python - <<'PYCODE'
           import os, json, urllib.request
           from datetime import datetime, timezone
+          from urllib.parse import urlsplit, parse_qs
 
           configs = json.loads(os.environ.get("CONFIGS_JSON", "[]"))
-          configs = list(dict.fromkeys(
-              x.strip() for x in configs
-              if isinstance(x, str) and x.strip().startswith("ss://")
-          ))
+          groups = {"socks5": [], "vmess": [], "vless": []}
+          for item in configs:
+              if not isinstance(item, dict):
+                  continue
+              kind = item.get("type")
+              link = item.get("link", "").strip()
+              if kind not in groups or not link:
+                  continue
+              prefix = {"socks5": "https://t.me/socks?",
+                        "vmess": "vmess://", "vless": "vless://"}[kind]
+              if link.startswith(prefix) and link not in groups[kind]:
+                  groups[kind].append(link)
 
-          if not configs:
-              raise SystemExit("No valid configs received.")
+          total = sum(map(len, groups.values()))
+          if not total:
+              raise SystemExit("No valid verified configs.")
 
-          tested = os.environ.get("TESTED", "unknown")
           now = datetime.now(timezone.utc)
-          filename = "WoodicWay-Configs-" + now.strftime("%Y%m%d-%H%M") + ".txt"
-
-          content = (
-              "Woodic V2Ray Collector v2.4.0\n"
-              "@WoodicWay\n"
-              "Date (UTC): " + now.strftime("%Y-%m-%d %H:%M") + "\n"
-              "Tested: " + tested + "\n"
-              "Verified configs: " + str(len(configs)) + "\n"
-              + "=" * 35 + "\n\n"
-              + "\n".join(configs) + "\n"
-          ).encode("utf-8")
+          filename = "WoodicWay-" + now.strftime("%Y%m%d-%H%M") + ".txt"
+          sections = [
+              "WoodicWay | @WoodicWay",
+              "Date (UTC): " + now.strftime("%Y-%m-%d %H:%M"),
+              "Tested on the user's phone: " + str(os.environ.get("TESTED", "unknown")),
+              "Verified total: " + str(total),
+          ]
+          for key, title in (
+              ("socks5", "SOCKS5 - Telegram"),
+              ("vmess", "VMess - v2rayNG"),
+              ("vless", "VLESS - v2rayNG"),
+          ):
+              sections += ["", "=" * 38, title + " (" + str(len(groups[key])) + ")", "=" * 38]
+              sections += groups[key] or ["No verified configs."]
+          content = ("\n".join(sections) + "\n").encode("utf-8")
 
           caption = (
-              "⚡ " + str(len(configs)) + " کانفیگ سالم Shadowsocks\n"
-              "تعداد تست‌شده: " + tested + "\n\n"
-              "Woodic V2Ray Collector v2.4.0\n"
-              "@WoodicWay"
+              "⚡ کانفیگ‌های تأییدشده روی اینترنت گوشی\n"
+              f"SOCKS5 تلگرام: {len(groups['socks5'])}\n"
+              f"VMess: {len(groups['vmess'])}\n"
+              f"VLESS: {len(groups['vless'])}\n\n"
+              "WoodicWay | @WoodicWay"
           )
 
-          boundary = "----WoodicWoodicBoundary2026"
+          boundary = "----WoodicWayBoundary2026"
           parts = []
-
           def field(name, value):
-              parts.append(
-                  ("--" + boundary + "\r\n"
-                   + 'Content-Disposition: form-data; name="' + name + '"\r\n\r\n'
-                   + value + "\r\n").encode()
-              )
-
+              parts.append((f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                f"{value}\r\n").encode())
           field("chat_id", "@WoodicWay")
           field("caption", caption)
-
-          parts.append(
-              ("--" + boundary + "\r\n"
-               + 'Content-Disposition: form-data; name="document"; filename="' + filename + '"\r\n'
-               + "Content-Type: text/plain; charset=utf-8\r\n\r\n").encode()
-              + content + b"\r\n"
-          )
-          parts.append(("--" + boundary + "--\r\n").encode())
+          parts.append((f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n").encode()
+            + content + b"\r\n")
+          parts.append(f"--{boundary}--\r\n".encode())
 
           req = urllib.request.Request(
               "https://api.telegram.org/bot" + os.environ["BOT_TOKEN"] + "/sendDocument",
               data=b"".join(parts),
               headers={"Content-Type": "multipart/form-data; boundary=" + boundary}
           )
-
           with urllib.request.urlopen(req, timeout=60) as response:
               result = json.loads(response.read())
-
           if not result.get("ok"):
               raise RuntimeError("Telegram rejected the document.")
-
           print("SUCCESS: TXT document sent.")
-          print("Filename:", filename)
-          print("Configs:", len(configs))
+          print("Configs:", total)
           PYCODE
