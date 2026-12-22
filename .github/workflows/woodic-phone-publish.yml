@@ -1,0 +1,77 @@
+name: Woodic Phone Tested Configs
+
+on:
+  repository_dispatch:
+    types: [woodic_test_results]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish tested Shadowsocks configs
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CONFIGS_JSON: ${{ toJson(github.event.client_payload.configs) }}
+          TESTED: ${{ github.event.client_payload.tested }}
+          CANDIDATE_COUNT: ${{ github.event.client_payload.candidate_count }}
+        run: |
+          python - <<'PYCODE'
+          import os, json, urllib.request
+
+          token = os.environ["BOT_TOKEN"]
+          configs = json.loads(os.environ.get("CONFIGS_JSON", "[]"))
+          configs = list(dict.fromkeys(
+              x.strip() for x in configs
+              if isinstance(x, str) and x.strip().startswith("ss://")
+          ))
+
+          if not configs:
+              raise SystemExit("No valid Shadowsocks configs received.")
+
+          tested = os.environ.get("TESTED", "unknown")
+          candidates = os.environ.get("CANDIDATE_COUNT", "unknown")
+
+          header = (
+              f"⚡ {len(configs)} کانفیگ سالم Shadowsocks\n"
+              f"تعداد تست‌شده: {tested}\n"
+              f"تعداد انتخاب‌شده: {candidates}\n\n"
+              "Woodic V2Ray Collector v2.4.0\n"
+              "@WoodicWay\n\n"
+          )
+
+          chunks = []
+          current = header
+          for item in configs:
+              line = item + "\n"
+              if len(current) + len(line) > 3700:
+                  chunks.append(current.rstrip())
+                  current = "ادامه کانفیگ‌های تست‌شده\n\n" + line
+              else:
+                  current += line
+          if current.strip():
+              chunks.append(current.rstrip())
+
+          for i, message in enumerate(chunks, 1):
+              data = json.dumps({
+                  "chat_id": "@WoodicWay",
+                  "text": message,
+                  "disable_web_page_preview": True
+              }).encode()
+
+              req = urllib.request.Request(
+                  f"https://api.telegram.org/bot{token}/sendMessage",
+                  data=data,
+                  headers={"Content-Type": "application/json"}
+              )
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  result = json.loads(response.read())
+              if not result.get("ok"):
+                  raise RuntimeError("Telegram rejected a message.")
+
+              print(f"Message {i}/{len(chunks)} sent.")
+
+          print(f"Published {len(configs)} tested configs.")
+          PYCODE
