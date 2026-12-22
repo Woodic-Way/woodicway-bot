@@ -11,17 +11,16 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Publish tested Shadowsocks configs
+      - name: Create and send TXT file
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CONFIGS_JSON: ${{ toJson(github.event.client_payload.configs) }}
           TESTED: ${{ github.event.client_payload.tested }}
-          CANDIDATE_COUNT: ${{ github.event.client_payload.candidate_count }}
         run: |
           python - <<'PYCODE'
           import os, json, urllib.request
+          from datetime import datetime, timezone
 
-          token = os.environ["BOT_TOKEN"]
           configs = json.loads(os.environ.get("CONFIGS_JSON", "[]"))
           configs = list(dict.fromkeys(
               x.strip() for x in configs
@@ -29,49 +28,63 @@ jobs:
           ))
 
           if not configs:
-              raise SystemExit("No valid Shadowsocks configs received.")
+              raise SystemExit("No valid configs received.")
 
           tested = os.environ.get("TESTED", "unknown")
-          candidates = os.environ.get("CANDIDATE_COUNT", "unknown")
+          now = datetime.now(timezone.utc)
+          filename = "WoodicWay-Configs-" + now.strftime("%Y%m%d-%H%M") + ".txt"
 
-          header = (
-              f"⚡ {len(configs)} کانفیگ سالم Shadowsocks\n"
-              f"تعداد تست‌شده: {tested}\n"
-              f"تعداد انتخاب‌شده: {candidates}\n\n"
+          content = (
               "Woodic V2Ray Collector v2.4.0\n"
-              "@WoodicWay\n\n"
+              "@WoodicWay\n"
+              "Date (UTC): " + now.strftime("%Y-%m-%d %H:%M") + "\n"
+              "Tested: " + tested + "\n"
+              "Verified configs: " + str(len(configs)) + "\n"
+              + "=" * 35 + "\n\n"
+              + "\n".join(configs) + "\n"
+          ).encode("utf-8")
+
+          caption = (
+              "⚡ " + str(len(configs)) + " کانفیگ سالم Shadowsocks\n"
+              "تعداد تست‌شده: " + tested + "\n\n"
+              "Woodic V2Ray Collector v2.4.0\n"
+              "@WoodicWay"
           )
 
-          chunks = []
-          current = header
-          for item in configs:
-              line = item + "\n"
-              if len(current) + len(line) > 3700:
-                  chunks.append(current.rstrip())
-                  current = "ادامه کانفیگ‌های تست‌شده\n\n" + line
-              else:
-                  current += line
-          if current.strip():
-              chunks.append(current.rstrip())
+          boundary = "----WoodicWoodicBoundary2026"
+          parts = []
 
-          for i, message in enumerate(chunks, 1):
-              data = json.dumps({
-                  "chat_id": "@WoodicWay",
-                  "text": message,
-                  "disable_web_page_preview": True
-              }).encode()
-
-              req = urllib.request.Request(
-                  f"https://api.telegram.org/bot{token}/sendMessage",
-                  data=data,
-                  headers={"Content-Type": "application/json"}
+          def field(name, value):
+              parts.append(
+                  ("--" + boundary + "\r\n"
+                   + 'Content-Disposition: form-data; name="' + name + '"\r\n\r\n'
+                   + value + "\r\n").encode()
               )
-              with urllib.request.urlopen(req, timeout=30) as response:
-                  result = json.loads(response.read())
-              if not result.get("ok"):
-                  raise RuntimeError("Telegram rejected a message.")
 
-              print(f"Message {i}/{len(chunks)} sent.")
+          field("chat_id", "@WoodicWay")
+          field("caption", caption)
 
-          print(f"Published {len(configs)} tested configs.")
+          parts.append(
+              ("--" + boundary + "\r\n"
+               + 'Content-Disposition: form-data; name="document"; filename="' + filename + '"\r\n'
+               + "Content-Type: text/plain; charset=utf-8\r\n\r\n").encode()
+              + content + b"\r\n"
+          )
+          parts.append(("--" + boundary + "--\r\n").encode())
+
+          req = urllib.request.Request(
+              "https://api.telegram.org/bot" + os.environ["BOT_TOKEN"] + "/sendDocument",
+              data=b"".join(parts),
+              headers={"Content-Type": "multipart/form-data; boundary=" + boundary}
+          )
+
+          with urllib.request.urlopen(req, timeout=60) as response:
+              result = json.loads(response.read())
+
+          if not result.get("ok"):
+              raise RuntimeError("Telegram rejected the document.")
+
+          print("SUCCESS: TXT document sent.")
+          print("Filename:", filename)
+          print("Configs:", len(configs))
           PYCODE
