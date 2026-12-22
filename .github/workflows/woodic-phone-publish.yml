@@ -11,7 +11,7 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Create and send TXT file
+      - name: Send separate protocol posts
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CONFIGS_JSON: ${{ toJson(github.event.client_payload.configs) }}
@@ -20,74 +20,101 @@ jobs:
           python - <<'PYCODE'
           import os, json, urllib.request
           from datetime import datetime, timezone
-          from urllib.parse import urlsplit, parse_qs
 
           configs = json.loads(os.environ.get("CONFIGS_JSON", "[]"))
-          groups = {"socks5": [], "vmess": [], "vless": []}
+          groups = {
+              "socks5": [],
+              "ss": [],
+              "vmess": [],
+              "vless": []
+          }
+
+          prefixes = {
+              "socks5": "https://t.me/socks?",
+              "ss": "ss://",
+              "vmess": "vmess://",
+              "vless": "vless://"
+          }
+
           for item in configs:
               if not isinstance(item, dict):
                   continue
               kind = item.get("type")
-              link = item.get("link", "").strip()
-              if kind not in groups or not link:
-                  continue
-              prefix = {"socks5": "https://t.me/socks?",
-                        "vmess": "vmess://", "vless": "vless://"}[kind]
-              if link.startswith(prefix) and link not in groups[kind]:
-                  groups[kind].append(link)
+              link = str(item.get("link", "")).strip()
+              if kind in groups and link.startswith(prefixes[kind]):
+                  if link not in groups[kind]:
+                      groups[kind].append(link)
 
-          total = sum(map(len, groups.values()))
-          if not total:
-              raise SystemExit("No valid verified configs.")
+          titles = {
+              "socks5": "SOCKS5 - Telegram",
+              "ss": "Shadowsocks - v2rayNG",
+              "vmess": "VMess - v2rayNG",
+              "vless": "VLESS - v2rayNG"
+          }
 
+          token = os.environ["BOT_TOKEN"]
           now = datetime.now(timezone.utc)
-          filename = "WoodicWay-" + now.strftime("%Y%m%d-%H%M") + ".txt"
-          sections = [
-              "WoodicWay | @WoodicWay",
-              "Date (UTC): " + now.strftime("%Y-%m-%d %H:%M"),
-              "Tested on the user's phone: " + str(os.environ.get("TESTED", "unknown")),
-              "Verified total: " + str(total),
-          ]
-          for key, title in (
-              ("socks5", "SOCKS5 - Telegram"),
-              ("vmess", "VMess - v2rayNG"),
-              ("vless", "VLESS - v2rayNG"),
-          ):
-              sections += ["", "=" * 38, title + " (" + str(len(groups[key])) + ")", "=" * 38]
-              sections += groups[key] or ["No verified configs."]
-          content = ("\n".join(sections) + "\n").encode("utf-8")
+          tested = os.environ.get("TESTED", "unknown")
 
-          caption = (
-              "⚡ کانفیگ‌های تأییدشده روی اینترنت گوشی\n"
-              f"SOCKS5 تلگرام: {len(groups['socks5'])}\n"
-              f"VMess: {len(groups['vmess'])}\n"
-              f"VLESS: {len(groups['vless'])}\n\n"
-              "WoodicWay | @WoodicWay"
-          )
+          def send_document(kind, links):
+              title = titles[kind]
+              filename = "WoodicWay-" + kind + "-" + now.strftime("%Y%m%d-%H%M") + ".txt"
+              content = (
+                  "WoodicWay | @WoodicWay\n"
+                  + "Date (UTC): " + now.strftime("%Y-%m-%d %H:%M") + "\n"
+                  + "Tested on phone: " + tested + "\n"
+                  + title + "\n"
+                  + "Verified configs: " + str(len(links)) + "\n\n"
+                  + "\n".join(links) + "\n"
+              ).encode("utf-8")
 
-          boundary = "----WoodicWayBoundary2026"
-          parts = []
-          def field(name, value):
-              parts.append((f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
-                f"{value}\r\n").encode())
-          field("chat_id", "@WoodicWay")
-          field("caption", caption)
-          parts.append((f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'
-            "Content-Type: text/plain; charset=utf-8\r\n\r\n").encode()
-            + content + b"\r\n")
-          parts.append(f"--{boundary}--\r\n".encode())
+              caption = (
+                  "⚡ کانفیگ‌های تأییدشده روی اینترنت گوشی\n"
+                  + title + ": " + str(len(links)) + "\n"
+                  + "WoodicWay | @WoodicWay"
+              )
 
-          req = urllib.request.Request(
-              "https://api.telegram.org/bot" + os.environ["BOT_TOKEN"] + "/sendDocument",
-              data=b"".join(parts),
-              headers={"Content-Type": "multipart/form-data; boundary=" + boundary}
-          )
-          with urllib.request.urlopen(req, timeout=60) as response:
-              result = json.loads(response.read())
-          if not result.get("ok"):
-              raise RuntimeError("Telegram rejected the document.")
-          print("SUCCESS: TXT document sent.")
-          print("Configs:", total)
+              boundary = "----WoodicWayBoundary2026"
+              parts = []
+
+              def field(name, value):
+                  parts.append(
+                      (f"--{boundary}\r\n"
+                       f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                       f"{value}\r\n").encode()
+                  )
+
+              field("chat_id", "@WoodicWay")
+              field("caption", caption)
+              parts.append(
+                  (f"--{boundary}\r\n"
+                   f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'
+                   "Content-Type: text/plain; charset=utf-8\r\n\r\n").encode()
+                  + content + b"\r\n"
+              )
+              parts.append(f"--{boundary}--\r\n".encode())
+
+              req = urllib.request.Request(
+                  "https://api.telegram.org/bot" + token + "/sendDocument",
+                  data=b"".join(parts),
+                  headers={"Content-Type": "multipart/form-data; boundary=" + boundary}
+              )
+              with urllib.request.urlopen(req, timeout=60) as response:
+                  result = json.loads(response.read())
+              if not result.get("ok"):
+                  raise RuntimeError("Telegram rejected " + kind)
+              print("SENT:", kind, "count:", len(links))
+
+          sent = 0
+          for kind in ("socks5", "ss", "vmess", "vless"):
+              if groups[kind]:
+                  send_document(kind, groups[kind])
+                  sent += 1
+              else:
+                  print("SKIPPED EMPTY:", kind)
+
+          if not sent:
+              raise SystemExit("No verified configs to publish.")
+
+          print("SUCCESS: separate protocol posts completed.")
           PYCODE
