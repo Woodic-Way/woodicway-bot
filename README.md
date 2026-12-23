@@ -6,7 +6,10 @@ Woodicway Telegram Auto Bot
 Tested on a phone with an Iranian IP via Termux using `phone_test.py`
 (3s timeout, 20 parallel, up to 2000 candidates for SOCKS5 and 500 for
 others, keep all alive ones; TCP connect for SS / VMess / VLESS, SOCKS5
-handshake for SOCKS5), then sent to GitHub
+handshake for SOCKS5). SS/VLESS/VMess candidates come from the built-in
+repos plus the subscription bundles in
+`WoodicWay/main/sublinks.txt` (same index as `bot.py`); SOCKS5 uses only
+updated SOCKS5 lists (monosans, hourly; TheSpeedX/SOCKS-List), then sent to GitHub
 (`repository_dispatch: woodic_test_results`). Published by
 `.github/workflows/woodic-phone-publish.yml`:
 SOCKS5 as clickable channel messages, SS / VMess / VLESS as TXT files.
