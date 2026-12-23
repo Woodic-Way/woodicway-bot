@@ -33,6 +33,8 @@ from datetime import datetime, timezone
 REPO = os.getenv('WOODIC_REPO', 'Woodic-Way/woodicway-bot')
 API = 'https://api.github.com/repos/' + REPO + '/dispatches'
 TYPES = ('ss', 'vless', 'vmess', 'socks5')
+# Original phone-tester tuning: 3s timeout, 20 parallel, 2000 SOCKS5 / 500 others.
+TEST_LIMITS = {'socks5': 2000, 'ss': 500, 'vless': 500, 'vmess': 500}
 RAW = 'https://raw.githubusercontent.com/'
 SOURCES = {
     kind: [RAW + repo + '/main/Splitted-By-Protocol/' + kind + '.txt'
@@ -176,7 +178,7 @@ def collect(kind):
     return list(found.values())
 
 
-def is_alive(item, timeout=4):
+def is_alive(item, timeout=3):
     """TCP connect for configs; real SOCKS5 handshake for socks5."""
     try:
         with socket.create_connection((item['host'], item['port']), timeout=timeout) as sock:
@@ -199,7 +201,7 @@ def test_type(kind, limit, test_limit, timeout):
         for job in as_completed(jobs):
             if job.result():
                 alive.append(jobs[job])
-                if len(alive) >= limit:
+                if limit > 0 and len(alive) >= limit:
                     break
     log(f'[*] {kind}: {len(alive)} alive (tested up to {test_limit})')
     return alive
@@ -207,10 +209,14 @@ def test_type(kind, limit, test_limit, timeout):
 
 def load_token():
     token = os.getenv('GITHUB_TOKEN', '').strip()
-    if not token:
-        token_file = os.path.expanduser('~/.woodic_token')
-        if os.path.exists(token_file):
-            token = open(token_file, encoding='utf-8').read().strip()
+    if token:
+        log('[*] GitHub token: from GITHUB_TOKEN environment')
+        return token
+    token_file = os.path.expanduser('~/.woodic_token')
+    if os.path.exists(token_file):
+        token = open(token_file, encoding='utf-8').read().strip()
+        if token:
+            log('[*] GitHub token: using saved ~/.woodic_token')
     return token
 
 
@@ -245,21 +251,26 @@ def main():
                         help='test only; do not send anything to GitHub')
     parser.add_argument('--only', default='',
                         help='comma-separated types, e.g. ss,socks5 (default: all)')
-    parser.add_argument('--max-per-type', type=int, default=20)
-    parser.add_argument('--test-per-type', type=int, default=150)
-    parser.add_argument('--timeout', type=float, default=4.0)
+    parser.add_argument('--max-per-type', type=int, default=0,
+                        help='keep at most N alive per type (0 = all alive; default)')
+    parser.add_argument('--test-per-type', type=int, default=None,
+                        help='test at most N candidates per type (default: auto: '
+                             '2000 for socks5, 500 for others)')
+    parser.add_argument('--timeout', type=float, default=3.0)
     parser.add_argument('--tested', default='',
                         help='label sent with results (default: date + UTC time)')
     parser.add_argument('--payload-out', default='',
                         help='also write the JSON payload to this file')
     args = parser.parse_args()
     kinds = tuple(args.only.split(',')) if args.only else TYPES
-    if any(k not in TYPES for k in kinds) or not 1 <= args.max_per_type <= 100 \
-            or not 1 <= args.test_per_type <= 1000 or args.timeout <= 0:
+    if any(k not in TYPES for k in kinds) or not 0 <= args.max_per_type <= 1000 \
+            or (args.test_per_type is not None and not 1 <= args.test_per_type <= 10000) \
+            or args.timeout <= 0:
         parser.error('invalid --only / --max-per-type / --test-per-type / --timeout')
     configs = []
     for kind in kinds:
-        configs.extend(test_type(kind, args.max_per_type, args.test_per_type, args.timeout))
+        test_limit = args.test_per_type if args.test_per_type else TEST_LIMITS.get(kind, 500)
+        configs.extend(test_type(kind, args.max_per_type, test_limit, args.timeout))
     if not configs:
         log('[!] no alive configs; nothing sent')
         return 1
@@ -289,6 +300,7 @@ def self_test():
     assert parse_config('vless://id-1@example.org:443', 'vless') is not None
     assert parse_config('vless://example.org:443', 'vless') is None  # no user id
     assert parse_config('ss://x@127.0.0.1:8388', 'ss') is None  # private IP
+    assert TEST_LIMITS == {'socks5': 2000, 'ss': 500, 'vless': 500, 'vmess': 500}
     # Malformed ports must be skipped, never crash the run (regression).
     assert parse_config('ss://x@example.org:8080l', 'ss') is None
     assert parse_config('vless://id-1@example.org:443x', 'vless') is None
