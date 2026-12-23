@@ -19,9 +19,14 @@ printf '%s' 'YOUR_PAT' > ~/.woodic_token && chmod 600 ~/.woodic_token
 python3 phone_test.py                   # test + publish
 ```
 
-`woodic_daily.py` is an alias for the same tester (old habit:
-`python -u woodic_daily.py`), so `python -u woodic_daily.py --dry-run`
-works too.
+`woodic_daily.py` is a standalone copy of the same tester (old habit:
+`python -u woodic_daily.py`), so it works on its own in any folder.
+One-time Termux setup:
+
+```sh
+git clone https://github.com/Woodic-Way/woodicway-bot.git woodicway-bot
+cd woodicway-bot && sh install-termux.sh
+```
 
 ### 2. Automatic proxy posts (manual)
 `python bot.py` via `.github/workflows/autopost.yml` (workflow_dispatch,
