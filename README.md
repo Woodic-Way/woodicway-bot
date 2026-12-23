@@ -19,6 +19,10 @@ printf '%s' 'YOUR_PAT' > ~/.woodic_token && chmod 600 ~/.woodic_token
 python3 phone_test.py                   # test + publish
 ```
 
+`woodic_daily.py` is an alias for the same tester (old habit:
+`python -u woodic_daily.py`), so `python -u woodic_daily.py --dry-run`
+works too.
+
 ### 2. Automatic proxy posts (manual)
 `python bot.py` via `.github/workflows/autopost.yml` (workflow_dispatch,
 `dry_run` defaults to `true`). Collects public configs, checks them locally
