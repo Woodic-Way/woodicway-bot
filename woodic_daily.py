@@ -144,6 +144,8 @@ def parse_config(line, kind):
             method, sep, password = auth.partition(':')
             if not sep or not method or not password:
                 return None
+            if method.lower() in ('none', 'plain'):
+                return None  # Xray 26.7.11+ refuses to start on these ciphers
             detail = {'method': method, 'password': password, 'query': query}
             try:
                 parsed = url.urlsplit('//' + addr)
@@ -334,12 +336,12 @@ def build_xray_config(item, local_port):
         if query.get('security') == 'tls':
             outbound['streamSettings'] = _stream_settings(item)
     elif kind == 'vmess':
+        # Xray 26.x is AEAD-only: no alterId / encryption fields exist in the
+        # config struct; 'security': 'auto' is the only valid cipher setting.
         outbound = {'tag': 'proxy', 'protocol': 'vmess',
                     'settings': {'vnext': [{'address': item['host'], 'port': item['port'],
                                             'users': [{'id': detail.get('id', ''),
-                                                       'alterId': int(detail.get('aid', 0) or 0),
-                                                       'security': 'auto',
-                                                       'encryption': 'auto'}]}]},
+                                                       'security': 'auto'}]}]},
                     'streamSettings': _stream_settings(item)}
     elif kind == 'vless':
         user = {'id': detail.get('uuid', ''),
@@ -470,7 +472,7 @@ class _LocalPorts:
             self._used.discard(port)
 
 
-def _wait_port(port, timeout=2.0):
+def _wait_port(port, timeout=5.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -481,7 +483,8 @@ def _wait_port(port, timeout=2.0):
     return False
 
 
-def test_xray(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT, max_timeout=MAX_TIMEOUT):
+def test_xray(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT,
+              max_timeout=MAX_TIMEOUT, debug=False):
     """Run Xray with this config, then curl HTTPS through its local SOCKS.
     Xray starting alone is not enough: the real request must succeed."""
     if not xray_bin:
@@ -495,8 +498,16 @@ def test_xray(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT, max_timeou
             json.dump(build_xray_config(item, port), handle)
             config_file = handle.name
         proc = subprocess.Popen([xray_bin, 'run', '-c', config_file],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.PIPE if debug else subprocess.DEVNULL)
         if not _wait_port(port) or proc.poll() is not None:
+            if debug and proc is not None:
+                try:
+                    _, err = proc.communicate(timeout=2)
+                    log('[debug] xray startup failed for', item.get('link', '')[:80],
+                        ':', (err or b'').decode(errors='ignore').strip()[:300])
+                except Exception:
+                    pass
             return False, None
         return run_curl(_proxy_url('127.0.0.1', port), connect_timeout, max_timeout)
     except (OSError, ValueError):
@@ -516,19 +527,22 @@ def test_xray(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT, max_timeou
                 pass
 
 
-def test_one(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT, max_timeout=MAX_TIMEOUT):
+def test_one(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT,
+             max_timeout=MAX_TIMEOUT, debug=False):
     if item['type'] == 'socks5':
         return run_curl(_proxy_url(item['host'], item['port']), connect_timeout, max_timeout)
-    return test_xray(item, xray_bin, ports, connect_timeout, max_timeout)
+    return test_xray(item, xray_bin, ports, connect_timeout, max_timeout, debug=debug)
 
 
-def test_type(kind, limit, test_limit, timeout, xray_bin=None, max_timeout=MAX_TIMEOUT):
+def test_type(kind, limit, test_limit, timeout, xray_bin=None, max_timeout=MAX_TIMEOUT,
+              debug=False):
     candidates = collect(kind)
     random.shuffle(candidates)
     alive = []
     ports = _LocalPorts()
     with ThreadPoolExecutor(max_workers=20) as pool:
-        jobs = {pool.submit(test_one, item, xray_bin, ports, timeout, max_timeout): item
+        jobs = {pool.submit(test_one, item, xray_bin, ports, timeout, max_timeout,
+                            debug=debug): item
                 for item in candidates[:test_limit]}
         for job in as_completed(jobs):
             ok, latency = job.result()
@@ -645,6 +659,8 @@ def main():
                         help='total curl timeout in seconds (default: 5)')
     parser.add_argument('--xray-bin', default='',
                         help='path to xray binary (default: ~/xray/xray or PATH)')
+    parser.add_argument('--debug', action='store_true',
+                        help='print Xray stderr when a config fails to start')
     parser.add_argument('--tested', default='',
                         help='label sent with results (default: date + UTC time)')
     parser.add_argument('--payload-out', default='',
@@ -676,7 +692,8 @@ def main():
     for kind in kinds:
         test_limit = args.test_per_type if args.test_per_type else TEST_LIMITS.get(kind, 500)
         configs.extend(test_type(kind, args.max_per_type, test_limit, args.timeout,
-                                  xray_bin=xray_bin, max_timeout=args.max_timeout))
+                                  xray_bin=xray_bin, max_timeout=args.max_timeout,
+                                  debug=args.debug))
     if not configs:
         log('[!] no alive configs; nothing sent')
         return 1
@@ -749,8 +766,14 @@ def self_test():
     assert ss_cfg['outbounds'][0]['settings']['servers'][0]['method'] == 'aes-256-gcm'
     vmess_cfg = build_xray_config(vmess_item, 10809)
     assert vmess_cfg['outbounds'][0]['protocol'] == 'vmess'
+    # Xray 26.x vmess users carry only id + security (no alterId/encryption).
+    assert vmess_cfg['outbounds'][0]['settings']['vnext'][0]['users'][0] == \
+        {'id': 'uuid-1', 'security': 'auto'}
     assert vmess_cfg['outbounds'][0]['streamSettings']['security'] == 'tls'
     assert vmess_cfg['outbounds'][0]['streamSettings']['wsSettings']['path'] == '/ws'
+    # SS ciphers Xray 26.7.11+ refuses to start on are skipped at parse time.
+    assert parse_config('ss://bm9uZTpwYXNz@example.org:8388', 'ss') is None
+    assert parse_config('ss://cGxhaW46cGFzcw==@example.org:8388', 'ss') is None
     vless_cfg = build_xray_config(vless_item, 10810)
     assert vless_cfg['outbounds'][0]['protocol'] == 'vless'
     assert vless_cfg['outbounds'][0]['streamSettings']['security'] == 'reality'
