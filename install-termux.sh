@@ -13,7 +13,8 @@
 #   1. installs python/git if missing
 #   2. clones (or updates) the repo on main
 #   3. backs up any old tester files once, installs woodic_daily.py
-#   4. asks for a GitHub token only if none is saved yet
+#   4. asks for a GitHub token only if none valid is saved yet
+#      (the installer itself self-updates from main first)
 #   5. tests configs from this phone's IP and sends the alive ones
 #      (use: sh ~/install-woodic.sh --dry-run to test without sending)
 set -eu
@@ -32,6 +33,23 @@ cd ~
 if command -v pkg >/dev/null 2>&1; then
     pkg update -y
     pkg install -y python git curl
+fi
+
+# Self-update: ~/install-woodic.sh is a separate download and goes stale.
+# Fetch the latest installer from main and re-run it once.
+if [ -z "${WOODIC_INSTALL_UPDATED:-}" ] && command -v curl >/dev/null 2>&1; then
+    if curl -fsSL https://raw.githubusercontent.com/Woodic-Way/woodicway-bot/main/install-termux.sh \
+            -o ~/install-woodic.sh.new; then
+        if ! cmp -s ~/install-woodic.sh.new ~/install-woodic.sh 2>/dev/null; then
+            mv ~/install-woodic.sh.new ~/install-woodic.sh
+            echo "installer updated to latest; re-running..."
+            WOODIC_INSTALL_UPDATED=1 exec sh ~/install-woodic.sh "$@"
+        else
+            rm -f ~/install-woodic.sh.new
+        fi
+    else
+        rm -f ~/install-woodic.sh.new
+    fi
 fi
 
 # Always run from the latest merged code on main.
