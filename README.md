@@ -37,6 +37,12 @@ runs reuse it and say so (add `--ask-token` to enter a new one).
 Re-run the same `sh ~/install-woodic.sh` any time to test and send again
 (add `--dry-run` to test without sending).
 
+To (re-)enter the token only — no test, no send:
+
+```sh
+sh ~/woodicway-bot/save-token.sh
+```
+
 ### 2. Automatic proxy posts (manual)
 `python bot.py` via `.github/workflows/autopost.yml` (workflow_dispatch,
 `dry_run` defaults to `true`). Collects public configs, checks them locally

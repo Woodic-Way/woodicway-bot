@@ -84,6 +84,7 @@ if [ -z "${WOODIC_INSTALL_UPDATED:-}" ] && command -v curl >/dev/null 2>&1; then
             rm -f ~/install-woodic.sh.new
         fi
     else
+        echo "could not self-update installer; continuing with local copy"
         rm -f ~/install-woodic.sh.new
     fi
 fi
