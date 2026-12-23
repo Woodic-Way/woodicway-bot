@@ -10,11 +10,10 @@
 #   sh ~/install-woodic.sh
 #
 # What it does, in order:
-#   1. installs python/git if missing
-#   2. clones (or updates) the repo on main
-#   3. backs up any old tester files once, installs woodic_daily.py
-#   4. asks for a GitHub token only if none valid is saved yet
-#      (the installer itself self-updates from main first)
+#   1. asks for a GitHub token first (nothing is tested without a valid one)
+#   2. self-updates from main and re-runs once if this copy is stale
+#   3. installs python/git/curl if missing, then Xray 26.12.22
+#   4. clones (or updates) the repo on main and installs woodic_daily.py
 #   5. tests configs from this phone's IP and sends the alive ones
 #      (use: sh ~/install-woodic.sh --dry-run to test without sending)
 set -eu
@@ -65,6 +64,25 @@ if [ "$DRY_RUN" -eq 0 ] && [ "$ASK_TOKEN" -eq 1 ]; then
     fi
 fi
 
+# Self-update FIRST: ~/install-woodic.sh is a separate download and goes
+# stale. Fetch the latest installer from main and re-run it once, before
+# anything else (e.g. the Xray download) can fail in a stale copy.
+if [ -z "${WOODIC_INSTALL_UPDATED:-}" ] && command -v curl >/dev/null 2>&1; then
+    if curl -fsSL https://raw.githubusercontent.com/Woodic-Way/woodicway-bot/main/install-termux.sh \
+            -o ~/install-woodic.sh.new; then
+        if ! cmp -s ~/install-woodic.sh.new ~/install-woodic.sh 2>/dev/null; then
+            mv ~/install-woodic.sh.new ~/install-woodic.sh
+            echo "installer updated to latest; re-running..."
+            WOODIC_INSTALL_UPDATED=1 exec sh ~/install-woodic.sh "$@"
+        else
+            rm -f ~/install-woodic.sh.new
+        fi
+    else
+        echo "could not self-update installer; continuing with local copy"
+        rm -f ~/install-woodic.sh.new
+    fi
+fi
+
 cd ~
 if command -v pkg >/dev/null 2>&1; then
     pkg update -y
@@ -107,24 +125,6 @@ if [ ! -x ~/xray/xray ] || ! ~/xray/xray version 2>/dev/null | grep -q '26.12.22
         echo "WARNING: could not install Xray after 3 attempts." >&2
         echo "Check the connection / free space (df -h), then re-run: sh ~/install-woodic.sh" >&2
         echo "woodic_daily.py will retry the download; SOCKS5 is tested regardless." >&2
-    fi
-fi
-
-# Self-update: ~/install-woodic.sh is a separate download and goes stale.
-# Fetch the latest installer from main and re-run it once.
-if [ -z "${WOODIC_INSTALL_UPDATED:-}" ] && command -v curl >/dev/null 2>&1; then
-    if curl -fsSL https://raw.githubusercontent.com/Woodic-Way/woodicway-bot/main/install-termux.sh \
-            -o ~/install-woodic.sh.new; then
-        if ! cmp -s ~/install-woodic.sh.new ~/install-woodic.sh 2>/dev/null; then
-            mv ~/install-woodic.sh.new ~/install-woodic.sh
-            echo "installer updated to latest; re-running..."
-            WOODIC_INSTALL_UPDATED=1 exec sh ~/install-woodic.sh "$@"
-        else
-            rm -f ~/install-woodic.sh.new
-        fi
-    else
-        echo "could not self-update installer; continuing with local copy"
-        rm -f ~/install-woodic.sh.new
     fi
 fi
 
