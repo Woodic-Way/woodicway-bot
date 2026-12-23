@@ -41,10 +41,17 @@ SOURCES = {
            for repo in ('barry-far/V2ray-Config', 'Epodonios/v2ray-configs')]
     for kind in ('ss', 'vless', 'vmess')
 }
+# SOCKS5 sources are kept separate: sublinks.txt holds v2ray bundles only.
+# monosans is re-checked hourly; TheSpeedX/SOCKS-List is the current
+# canonical home of that list (PROXY-List was its old name).
 SOURCES['socks5'] = [
     RAW + 'monosans/proxy-list/main/proxies/socks5.txt',
-    RAW + 'TheSpeedX/PROXY-List/master/socks5.txt',
+    RAW + 'TheSpeedX/SOCKS-List/master/socks5.txt',
 ]
+# Mixed-protocol subscription bundles, shared with bot.py.
+SUBLINKS_URL = os.getenv('WOODIC_SUBLINKS_URL',
+    'https://raw.githubusercontent.com/Woodic-Way/WoodicWay/main/sublinks.txt')
+_SUBLINK_URLS = None
 TG_SOCKS = re.compile(r'(?:https?://)?(?:t\.me|telegram\.me)/socks\?([^\s<>"\']+)', re.I)
 BARE_IP = re.compile(r'(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})')
 
@@ -166,10 +173,39 @@ def fetch_text(source):
         return ''
 
 
+def decode_subscription(text):
+    if ':' not in text[:2000]:
+        raw = b64decode_padded(''.join(text.split()))
+        if b':' in raw:
+            return raw.decode('utf-8-sig', 'ignore')
+    return text
+
+
+def sublink_urls_from_text(text):
+    urls = []
+    for line in text.splitlines():
+        for url in re.findall(r'https?://[^\s<>"\']+', line, re.I):
+            url = url.rstrip('),]')
+            if url not in urls:
+                urls.append(url)
+    return urls
+
+
+def sublink_urls():
+    global _SUBLINK_URLS
+    if _SUBLINK_URLS is None:
+        _SUBLINK_URLS = sublink_urls_from_text(fetch_text(SUBLINKS_URL))
+        log(f'[*] sublinks.txt: {len(_SUBLINK_URLS)} subscription sources')
+    return _SUBLINK_URLS
+
+
 def collect(kind):
     found = {}
-    for source in SOURCES[kind]:
-        for line in fetch_text(source).splitlines():
+    sources = list(SOURCES[kind])
+    if kind != 'socks5':
+        sources += sublink_urls()  # mixed bundles; parse_config filters by kind
+    for source in sources:
+        for line in decode_subscription(fetch_text(source)).splitlines():
             item = parse_config(line, kind)
             if item:
                 # One entry per host:port per type; keep the first link seen.
@@ -301,6 +337,12 @@ def self_test():
     assert parse_config('vless://example.org:443', 'vless') is None  # no user id
     assert parse_config('ss://x@127.0.0.1:8388', 'ss') is None  # private IP
     assert TEST_LIMITS == {'socks5': 2000, 'ss': 500, 'vless': 500, 'vmess': 500}
+    # sublinks.txt: base64 bundles decode, index URLs extract in order.
+    bundle = base64.b64encode((ss + '\n').encode()).decode()
+    assert parse_config(decode_subscription(bundle).splitlines()[0], 'ss') is not None
+    index = 'Name | https://example.org/sub.txt\nhttps://example.org/other.txt'
+    assert sublink_urls_from_text(index) == ['https://example.org/sub.txt',
+                                            'https://example.org/other.txt']
     # Malformed ports must be skipped, never crash the run (regression).
     assert parse_config('ss://x@example.org:8080l', 'ss') is None
     assert parse_config('vless://id-1@example.org:443x', 'vless') is None
