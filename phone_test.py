@@ -243,20 +243,37 @@ def test_type(kind, limit, test_limit, timeout):
     return alive
 
 
+TOKEN_RE = re.compile(r'^(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+$')
+
+
+def valid_token(token):
+    return bool(TOKEN_RE.fullmatch((token or '').strip()))
+
+
 def load_token():
     token = os.getenv('GITHUB_TOKEN', '').strip()
     if token:
-        log('[*] GitHub token: from GITHUB_TOKEN environment')
-        return token
+        if valid_token(token):
+            log('[*] GitHub token: from GITHUB_TOKEN environment')
+            return token
+        log('[!] GITHUB_TOKEN is set but is not a GitHub token format; ignoring it')
+        return ''
     token_file = os.path.expanduser('~/.woodic_token')
     if os.path.exists(token_file):
-        token = open(token_file, encoding='utf-8').read().strip()
-        if token:
+        lines = open(token_file, encoding='utf-8', errors='ignore').read().splitlines()
+        token = lines[0].strip() if lines else ''
+        if valid_token(token):
             log('[*] GitHub token: using saved ~/.woodic_token')
-    return token
+            return token
+        log('[!] saved ~/.woodic_token is not a valid GitHub token; '
+            'delete it and re-run with --ask-token')
+    return ''
 
 
 def dispatch(configs, tested, token):
+    if not valid_token(token):
+        log('[!] invalid GitHub token; nothing sent')
+        return False
     payload = json.dumps({
         'event_type': 'woodic_test_results',
         'client_payload': {'tested': tested, 'configs': configs},
@@ -276,9 +293,40 @@ def dispatch(configs, tested, token):
         log(f'[!] GitHub rejected dispatch: HTTP {exc.code} '
             f'({exc.read(500).decode("utf-8", "ignore")})')
         return False
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError covers UnicodeEncodeError from bad header values.
         log('[!] GitHub connection failed:', type(exc).__name__)
         return False
+
+
+MAX_PAYLOAD_CHARS = 60000  # GitHub caps client_payload at 65,535 chars
+
+
+def _payload_text(batch, tested):
+    return json.dumps({'event_type': 'woodic_test_results',
+                       'client_payload': {'tested': tested, 'configs': batch}},
+                      ensure_ascii=False)
+
+
+def dispatch_all(configs, tested, token):
+    """Send one type per dispatch, chunked so each payload fits GitHub's
+    limit. The publish workflow posts one document/message per dispatch."""
+    sent_batches = 0
+    for kind in TYPES:
+        batch = []
+        for item in [c for c in configs if c['type'] == kind]:
+            if batch and len(_payload_text(batch + [item], tested)) > MAX_PAYLOAD_CHARS:
+                if not dispatch(batch, tested, token):
+                    return False
+                sent_batches += 1
+                batch = []
+            batch.append(item)
+        if batch and not dispatch(batch, tested, token):
+            return False
+        if batch:
+            sent_batches += 1
+    log(f'[+] dispatch batches sent: {sent_batches}')
+    return True
 
 
 def main():
@@ -323,9 +371,10 @@ def main():
         return 0
     token = load_token()
     if not token:
-        log('[!] GITHUB_TOKEN not set and ~/.woodic_token not found; nothing sent')
+        log('[!] No valid GitHub token. Create a classic PAT (scope: repo), '
+            'then run: sh ~/install-woodic.sh --ask-token')
         return 1
-    return 0 if dispatch(configs, tested, token) else 1
+    return 0 if dispatch_all(configs, tested, token) else 1
 
 
 def self_test():
@@ -337,6 +386,10 @@ def self_test():
     assert parse_config('vless://example.org:443', 'vless') is None  # no user id
     assert parse_config('ss://x@127.0.0.1:8388', 'ss') is None  # private IP
     assert TEST_LIMITS == {'socks5': 2000, 'ss': 500, 'vless': 500, 'vmess': 500}
+    assert valid_token('ghp_' + 'a' * 20) and valid_token('github_pat_' + 'a' * 20)
+    assert not valid_token('') and not valid_token('توکن') and not valid_token('ghp_bad token')
+    big = [{'type': 'ss', 'link': 'ss://x@example.org:8388', 'host': 'example.org', 'port': 8388}]
+    assert len(_payload_text(big, 'test')) <= MAX_PAYLOAD_CHARS < 65535
     # sublinks.txt: base64 bundles decode, index URLs extract in order.
     bundle = base64.b64encode((ss + '\n').encode()).decode()
     assert parse_config(decode_subscription(bundle).splitlines()[0], 'ss') is not None

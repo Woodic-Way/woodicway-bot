@@ -57,22 +57,38 @@ cp ~/woodicway-bot/woodic_daily.py .
 chmod +x woodic_daily.py
 python3 woodic_daily.py --self-test
 
-# Token: ask only if none is saved yet (or with --ask-token to replace it).
-# Stored privately, never committed.
-if [ "$DRY_RUN" -eq 0 ] && { [ -n "${GITHUB_TOKEN:-}" ] || [ -s ~/.woodic_token ]; } && [ "$ASK_TOKEN" -eq 0 ]; then
-    echo "GitHub token: using saved token (run with --ask-token to enter a new one)"
-elif [ "$DRY_RUN" -eq 0 ] && { [ "$ASK_TOKEN" -eq 1 ] || { [ -z "${GITHUB_TOKEN:-}" ] && [ ! -s ~/.woodic_token ]; }; }; then
+# Token: reuse a *valid* saved token; otherwise ask (also with --ask-token).
+# A saved file with garbage in it (e.g. pasted text) must never be used.
+valid_token() {
+    printf '%s' "$1" | grep -Eq '^(gh[pousr]_|github_pat_)[A-Za-z0-9_]+$'
+}
+saved_token() {
+    [ -s ~/.woodic_token ] && head -n 1 ~/.woodic_token
+}
+
+if [ "$DRY_RUN" -eq 0 ] && [ "$ASK_TOKEN" -eq 0 ]; then
+    if [ -n "${GITHUB_TOKEN:-}" ] && valid_token "$GITHUB_TOKEN"; then
+        echo "GitHub token: using GITHUB_TOKEN from environment"
+    elif valid_token "$(saved_token)"; then
+        echo "GitHub token: using saved ~/.woodic_token (run with --ask-token to replace it)"
+    else
+        echo "GitHub token: no valid token found; please enter one"
+        ASK_TOKEN=1
+    fi
+fi
+
+if [ "$DRY_RUN" -eq 0 ] && [ "$ASK_TOKEN" -eq 1 ]; then
     printf 'GitHub Personal Access Token (classic, scope: repo) - paste and Enter: '
-    stty -echo
+    stty -echo 2>/dev/null || true
     IFS= read -r TOKEN || true
-    stty echo
+    stty echo 2>/dev/null || true
     printf '\n'
-    if [ -n "${TOKEN:-}" ]; then
+    if valid_token "${TOKEN:-}"; then
         printf '%s' "$TOKEN" > ~/.woodic_token
         chmod 600 ~/.woodic_token
         echo "token saved to ~/.woodic_token"
     else
-        echo "no token given; running dry-run instead"
+        echo "That does not look like a GitHub token (expected ghp_... or github_pat_...); not saved"
         DRY_RUN=1
     fi
     unset TOKEN
