@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """WoodicWay: collect public subscriptions, check endpoints, publish to Telegram.
 Python 3.12, standard library only. Run `python bot.py --self-test` offline.
+News mode: `python bot.py --news` posts one fresh Persian news item plus two
+Iran-checked SOCKS5 proxies. The phone-tested flow is unchanged.
 """
 import base64
 import hashlib
@@ -17,6 +19,8 @@ import time
 import urllib.error
 import urllib.parse as url
 import urllib.request
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,6 +37,37 @@ POST_TYPE = env('POST_TYPE', 'rotate').lower()
 SUBLINKS_URL = env('SUBLINKS_URL', 'https://raw.githubusercontent.com/Woodic-Way/WoodicWay/main/sublinks.txt')
 IRAN_CHECK = env('IRAN_CHECK', 'on').lower()
 DRY_RUN = env('DRY_RUN', 'false').lower() in ('1', 'true', 'yes', 'on')
+NEWS_CATEGORY = env('NEWS_CATEGORY', 'rotate').lower()
+NEWS_MAX_AGE_HOURS = int(env('NEWS_MAX_AGE_HOURS', '24'))
+NEWS_BREAKING_MAX_AGE_MINUTES = int(env('NEWS_BREAKING_MAX_AGE_MINUTES', '60'))
+NEWS_BREAKING_MIN_SCORE = int(env('NEWS_BREAKING_MIN_SCORE', '3'))
+BREAKING_DAILY_LIMIT = 4
+NEWS_NEED = 2
+NEWS_ORDER = ('iran', 'sport', 'world', 'technology')
+NEWS_LABELS = {'iran': 'سیاست ایران', 'sport': 'ورزش ایران',
+               'world': 'جهان', 'technology': 'تکنولوژی'}
+# Persian-language feeds only. A dead feed is skipped; the others still run.
+NEWS_FEEDS = (
+    ('BBC فارسی', 'https://feeds.bbci.co.uk/persian/rss.xml'),
+    ('دویچه‌وله فارسی', 'https://rss.dw.com/rdf/rss-per-all'),
+    ('یورونیوز فارسی', 'https://www.euronews.com/rss/persian.xml'),
+)
+SPORT_KEYWORDS = ('فوتبال', 'ورزش', 'ورزشی', 'تیم ملی', 'پرسپولیس', 'استقلال',
+                  'سپاهان', 'تراکتور', 'لیگ برتر', 'جام جهانی', 'جام ملت',
+                  'بسکتبال', 'والیبال', 'کشتی', 'بوکس', 'المپیک', 'جام حذفی',
+                  'سرمربی', 'مهاجم', 'دروازه‌بان')
+TECH_KEYWORDS = ('فناوری', 'هوش مصنوعی', 'اینترنت', 'تلگرام', 'گوگل', 'اپل',
+                 'مایکروسافت', 'موبایل', 'تلفن همراه', 'نرم‌افزار', 'اپلیکیشن',
+                 'فیلتر', 'قطع اینترنت', 'استارلینک', 'ماهواره', 'هک',
+                 'امنیت سایبری', 'داده', 'رایانه', 'شبکه اجتماعی', 'فیسبوک',
+                 'اینستاگرام', 'یوتیوب')
+IRAN_KEYWORDS = ('ایران', 'ایرانی', 'تهران', 'خلیج فارس', 'خلیج‌فارس',
+                 'اصفهان', 'مشهد', 'شیراز', 'تبریز')
+WORLD_KEYWORDS = ('جهان', 'بین‌الملل', 'آمریکا', 'اروپا', 'روسیه', 'چین',
+                  'اوکراین', 'غزه', 'فلسطین', 'اسرائیل', 'ترامپ', 'بریتانیا',
+                  'فرانسه', 'آلمان', 'اتحادیه اروپا', 'سوریه', 'لبنان',
+                  'عراق', 'یمن', 'ژاپن', 'کره جنوبی', 'اسپانیا', 'ایتالیا',
+                  'کانادا', 'مذاکره', 'جنگ', 'قطب')
 PER_POST = 10
 MIN_POST = int(env('MIN_POST', '10'))
 STATE_FILE = Path('state.json')
@@ -414,6 +449,208 @@ def iran_filter(items, need):
     return passed
 
 
+# ------------------------- Persian news -------------------------
+def normalize_fa(text):
+    # Fold Arabic ي/ك and ZWNJ so keywords match regardless of source style.
+    return (text or '').replace('ي', 'ی').replace('ك', 'ک') \
+        .replace('\u200c', '').replace('\u200b', '').lower()
+
+
+def clean_text(value):
+    return re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', value or ''))).strip()
+
+
+def parse_feed_date(value):
+    value = (value or '').strip()
+    if not value:
+        return None
+    try:
+        dt = parsedate_to_datetime(value)
+    except (TypeError, ValueError, OverflowError):
+        try:
+            dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _local(tag):
+    return tag.rsplit('}', 1)[-1] if isinstance(tag, str) else ''
+
+
+def _child_text(elem, names):
+    for child in elem:
+        if _local(child.tag) in names:
+            if _local(child.tag) == 'link' and child.get('href'):
+                return child.get('href')
+            return ''.join(child.itertext())
+    return ''
+
+
+def parse_feed(xml_text, source):
+    """Parse one RSS/Atom feed into dicts; only Persian-titled items with a
+    public https/http link survive. Malformed feeds yield []."""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+    items, seen_links = [], set()
+    for elem in root.iter():
+        if _local(elem.tag) not in ('item', 'entry'):
+            continue
+        title = clean_text(_child_text(elem, ('title',)))
+        link = _child_text(elem, ('link', 'guid')).strip()
+        if not title or not link or link in seen_links:
+            continue
+        parts = url.urlsplit(link)
+        if parts.scheme not in ('http', 'https') or not parts.hostname:
+            continue
+        try:
+            hostname(parts.hostname)
+        except ValueError:
+            continue
+        if sum(1 for ch in title if '\u0600' <= ch <= '\u06ff') < 3:
+            continue
+        summary = clean_text(_child_text(elem, ('description', 'summary', 'content', 'encoded')))
+        if summary == title:
+            summary = ''
+        seen_links.add(link)
+        items.append({'title': title, 'link': link, 'summary': summary,
+                      'source': source,
+                      'published': parse_feed_date(
+                          _child_text(elem, ('pubDate', 'published', 'updated', 'date')))})
+    return items
+
+
+def fetch_news():
+    items = []
+    for source, feed_url in NEWS_FEEDS:
+        text = fetch(feed_url)  # fetch() already swallows errors and logs them
+        if text:
+            found = parse_feed(text, source)
+            log(f'[*] news feed {source}: {len(found)} Persian items')
+            items.extend(found)
+    return items
+
+
+def _matches_any(haystack, keywords):
+    return any(normalize_fa(keyword) in haystack for keyword in keywords)
+
+
+def matches_category(item, category):
+    haystack = normalize_fa(item['title'] + ' ' + item.get('summary', ''))
+    if category == 'sport':
+        return _matches_any(haystack, SPORT_KEYWORDS)
+    if category == 'technology':
+        return _matches_any(haystack, TECH_KEYWORDS)
+    if category == 'iran':
+        return _matches_any(haystack, IRAN_KEYWORDS)
+    if category == 'world':
+        return _matches_any(haystack, WORLD_KEYWORDS) and not _matches_any(haystack, SPORT_KEYWORDS)
+    return False
+
+
+BREAKING_STRONG_KEYWORDS = ('فوری', 'زلزله', 'انفجار', 'حمله', 'جنگ', 'کشته',
+                            'مجروح', 'بازداشت', 'استعفا', 'انتصاب', 'آتش‌بس',
+                            'آتش بس', 'آتش‌سوزی', 'سیل', 'طوفان', 'آماده‌باش',
+                            'پهپادی', 'موشکی', 'قربانی', 'درگذشت')
+BREAKING_MODERATE_KEYWORDS = ('اعلام', 'توافق', 'قرارداد', 'تحریم', 'انتخابات',
+                              'هشدار', 'اخطار', 'قطع', 'لغو', 'آغاز', 'پایان',
+                              'مهم', 'لحظه‌ای', 'لحظه ای', 'breaking', 'urgent')
+
+
+def importance_score(item, now=None):
+    """Heuristic only: a strong word in the headline is the main signal,
+    freshness is a small bonus. It is not a guarantee of importance."""
+    title = normalize_fa(item['title'])
+    summary = normalize_fa(item.get('summary', ''))
+    score = 0
+    for keyword in BREAKING_STRONG_KEYWORDS:
+        norm = normalize_fa(keyword)
+        if norm in title:
+            score += 3
+        elif norm in summary:
+            score += 1
+    for keyword in BREAKING_MODERATE_KEYWORDS:
+        if normalize_fa(keyword) in title:
+            score += 1
+    published = item.get('published')
+    if published and now and 0 <= (now - published).total_seconds() <= 900:
+        score += 1
+    return score
+
+
+def select_breaking(items, seen, max_age_minutes, min_score, now=None):
+    """Newest very-fresh item whose headline scores as breaking. The caller
+    polls this on a short interval, so the age window must stay small."""
+    now = now or datetime.now(timezone.utc)
+    candidates = []
+    for item in items:
+        published = item.get('published')
+        if not published or fingerprint(item['link']) in seen:
+            continue
+        age_minutes = (now - published).total_seconds() / 60
+        if age_minutes > max_age_minutes or age_minutes < -10:
+            continue
+        score = importance_score(item, now)
+        if score >= min_score:
+            candidates.append((score, published, item))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
+    return candidates[0][2]
+
+
+def select_news(items, category, seen, max_age_hours, now=None):
+    """Newest fresh item of one category, skipping links already posted."""
+    now = now or datetime.now(timezone.utc)
+    pool = [it for it in items
+            if fingerprint(it['link']) not in seen and matches_category(it, category)]
+    pool.sort(key=lambda it: (it['published'] is not None, it['published'] or datetime.min.replace(tzinfo=timezone.utc)),
+              reverse=True)
+    for item in pool:
+        published = item['published']
+        if published is not None:
+            age = (now - published).total_seconds()
+            if age > max_age_hours * 3600 or age < -3600:
+                continue
+        return item
+    return None
+
+
+def shorten_text(text, limit=240):
+    text = text or ''
+    if len(text) <= limit:
+        return text
+    cut = text[:limit].rsplit(' ', 1)[0].strip()
+    return cut + '…' if cut else text[:limit].rstrip() + '…'
+
+
+def build_news_message(item, socks_items, iran_ok, stamp, category):
+    lines = [f'📰 <b>خبر روز | {NEWS_LABELS.get(category, category)}</b>', '',
+             f'<b>{html.escape(item["title"])}</b>']
+    if item.get('summary'):
+        lines.append(html.escape(shorten_text(item['summary'], 240)))
+    lines.extend(['', f'🗞️ منبع: {html.escape(item["source"])}',
+                  f'🔗 <a href="{html.escape(item["link"], quote=True)}">لینک خبر</a>',
+                  f'🕒 {stamp} به وقت تهران', '',
+                  f'🧦 {len(socks_items)} پروکسی SOCKS5 سالم برای تلگرام'])
+    for i, it in enumerate(socks_items, 1):
+        link = 'https://t.me/socks?' + url.urlencode({'server': it['host'], 'port': it['port']})
+        lines.append(f'{i:02}  ·  <code>{html.escape(it["value"], quote=False)}</code>'
+                     f'  →  <a href="{html.escape(link)}">اتصال در تلگرام</a>')
+    lines.append('')
+    if iran_ok:
+        lines.append('🇮🇷 اتصال TCP از حداقل یک نود ایران برقرار شد.')
+    else:
+        lines.append('🌐 بررسی از سرور گیت‌هاب؛ بدون تست از ایران.')
+    lines.append('تست روی گیت‌هاب: SOCKS5 handshake')
+    lines.append('📢 ' + html.escape(CHANNEL))
+    return '\n'.join(lines)
+
+
 # ------------------------- Telegram -------------------------
 def build_message(kind, items, iran_ok, stamp, offset=0, part=''):
     unit = 'کانفیگ' if kind in CONFIGS else 'پروکسی'
@@ -551,6 +788,135 @@ def main():
         log('[+] posted:', len(group))
 
 
+def _load_news_state():
+    state = load_state()
+    state['news_posted'] = [s if s.startswith('sha256:') else fingerprint(s)
+                            for s in state.get('news_posted', [])]
+    try:
+        state['news_next'] = int(state.get('news_next', 0) or 0) % len(NEWS_ORDER)
+    except (TypeError, ValueError):
+        state['news_next'] = 0
+    return state
+
+
+def _collect_news_socks(state, iran):
+    """Reuse the proven SOCKS5 pipeline: local handshake, then Iran TCP."""
+    items = collect('socks5')
+    posted = set(state['posted'])
+    random.shuffle(items)
+    items.sort(key=lambda it: fingerprint(it['key']) in posted)
+    final = pick_alive(items, 'socks5', LOCAL_POOL if iran else NEWS_NEED)
+    log('[*] passed local checks:', len(final))
+    if iran and len(final) >= NEWS_NEED:
+        try:
+            final = iran_filter(final, NEWS_NEED)
+        except Exception as exc:
+            log('[!] Iran check unavailable:', type(exc).__name__)
+            final = []
+    return final
+
+
+def _send_news_post(state, chosen, category, final, iran, advance_rotation=True):
+    """Send one news+SOCKS5 post and record state. Returns True only if sent."""
+    stamp = datetime.now(TEHRAN).strftime('%Y-%m-%d · %H:%M')
+    message = build_news_message(chosen, final[:NEWS_NEED], iran, stamp, category)
+    while text_units(message) > 4096 and chosen.get('summary'):
+        chosen = dict(chosen, summary=shorten_text(chosen['summary'], max(40, len(chosen['summary']) // 2)))
+        message = build_news_message(chosen, final[:NEWS_NEED], iran, stamp, category)
+    if text_units(message) > 4096:
+        log('[!] news message exceeds Telegram limits; no post')
+        return False
+    if DRY_RUN:
+        log('[+] dry run: no Telegram message sent; state untouched\n' + message)
+        return False
+    send_message(message)
+    state['news_posted'].append(fingerprint(chosen['link']))
+    state['news_posted'] = state['news_posted'][-MAX_HISTORY:]
+    state['posted'].extend(fingerprint(it['key']) for it in final[:NEWS_NEED])
+    if advance_rotation:
+        state['news_next'] = (NEWS_ORDER.index(category) + 1) % len(NEWS_ORDER)
+    save_state(state)
+    log('[+] news posted:', category, '| socks5:', len(final[:NEWS_NEED]))
+    return True
+
+
+def run_news():
+    if not BOT_TOKEN and not DRY_RUN:
+        sys.exit('BOT_TOKEN is not set')
+    if NEWS_CATEGORY not in (*NEWS_ORDER, 'rotate') or IRAN_CHECK not in ('on', 'off') \
+            or not 1 <= NEWS_MAX_AGE_HOURS <= 72:
+        sys.exit('Invalid NEWS_CATEGORY, IRAN_CHECK or NEWS_MAX_AGE_HOURS')
+    state = _load_news_state()
+    if NEWS_CATEGORY == 'rotate':
+        categories = NEWS_ORDER[state['news_next']:] + NEWS_ORDER[:state['news_next']]
+    else:
+        categories = [NEWS_CATEGORY]
+    iran = IRAN_CHECK == 'on'
+    log(f'[*] news: {categories} | max age {NEWS_MAX_AGE_HOURS}h | Iran TCP: {iran} | dry run: {DRY_RUN}')
+    pool = fetch_news()
+    seen = set(state['news_posted'])
+    chosen = chosen_category = None
+    for category in categories:
+        chosen = select_news(pool, category, seen, NEWS_MAX_AGE_HOURS)
+        if chosen:
+            chosen_category = category
+            break
+    if not chosen:
+        log('[!] no fresh news for', categories, '; no post')
+        save_state(state)
+        return
+    log('[*] news selected:', chosen_category, '|', chosen['source'], '|', chosen['link'])
+    final = _collect_news_socks(state, iran)
+    if len(final) < NEWS_NEED:
+        log(f'[!] insufficient SOCKS5 ({len(final)}/{NEWS_NEED}); no post')
+        save_state(state)
+        return
+    _send_news_post(state, chosen, chosen_category, final, iran)
+
+
+def run_breaking():
+    """Poll for a very fresh, high-scoring headline. No fixed posting slot:
+    the workflow checks every 30 minutes during waking hours only."""
+    if not BOT_TOKEN and not DRY_RUN:
+        sys.exit('BOT_TOKEN is not set')
+    if IRAN_CHECK not in ('on', 'off') or not 10 <= NEWS_BREAKING_MAX_AGE_MINUTES <= 240 \
+            or not 1 <= NEWS_BREAKING_MIN_SCORE <= 10:
+        sys.exit('Invalid IRAN_CHECK, NEWS_BREAKING_MAX_AGE_MINUTES or NEWS_BREAKING_MIN_SCORE')
+    state = _load_news_state()
+    today = datetime.now(TEHRAN).date().isoformat()
+    if state.get('breaking_date') != today:
+        state['breaking_date'], state['breaking_count'] = today, 0
+    try:
+        breaking_count = int(state.get('breaking_count', 0) or 0)
+    except (TypeError, ValueError):
+        breaking_count = 0
+    if breaking_count >= BREAKING_DAILY_LIMIT:
+        log(f'[!] breaking daily limit reached ({breaking_count}/{BREAKING_DAILY_LIMIT}); no post')
+        save_state(state)
+        return
+    iran = IRAN_CHECK == 'on'
+    log(f'[*] breaking poll: max age {NEWS_BREAKING_MAX_AGE_MINUTES}min | '
+        f'score >= {NEWS_BREAKING_MIN_SCORE} | Iran TCP: {iran} | dry run: {DRY_RUN}')
+    chosen = select_breaking(fetch_news(), set(state['news_posted']),
+                             NEWS_BREAKING_MAX_AGE_MINUTES, NEWS_BREAKING_MIN_SCORE)
+    if not chosen:
+        log('[!] no breaking news; no post')
+        save_state(state)
+        return
+    category = next((c for c in ('iran', 'world', 'technology', 'sport')
+                     if matches_category(chosen, c)), 'world')
+    log('[*] breaking selected:', category, '| score:', importance_score(chosen),
+        '|', chosen['source'], '|', chosen['link'])
+    final = _collect_news_socks(state, iran)
+    if len(final) < NEWS_NEED:
+        log(f'[!] insufficient SOCKS5 ({len(final)}/{NEWS_NEED}); no post')
+        save_state(state)
+        return
+    if _send_news_post(state, chosen, category, final, iran, advance_rotation=False):
+        state['breaking_date'], state['breaking_count'] = today, breaking_count + 1
+        save_state(state)
+
+
 def self_test():
     # Synthetic fixtures only. No HTTP, sockets, state updates or Telegram calls.
     host = 'node.example.org'
@@ -578,13 +944,60 @@ def self_test():
     parts = batches('trojan', [long_item] * 10, False)
     assert len(parts) > 1 and sum(len(group) for group, _ in parts) == 10
     assert all(text_units(message) <= 4096 and '🇮🇷' not in message for _, message in parts)
+    # Persian news: RSS + Atom parsing, category keywords, freshness, dedup.
+    rss = ('<?xml version="1.0"?><rss version="2.0"><channel>'
+           '<item><title>ایران و آمریکا مذاکره می‌کنند</title>'
+           '<link>https://example.org/iran-news</link>'
+           '<description><p>خلاصه <b>خبر</b> ایران</p></description>'
+           '<pubDate>Mon, 23 Dec 2024 08:00:00 GMT</pubDate></item>'
+           '<item><title>Football scores</title><link>https://example.org/en</link></item>'
+           '<item><title>خبر قدیمی ایران</title><link>https://example.org/old</link>'
+           '<pubDate>Mon, 23 Dec 2024 01:00:00 GMT</pubDate></item>'
+           '</channel></rss>')
+    parsed = parse_feed(rss, 'منبع تست')
+    assert len(parsed) == 2 and parsed[0]['summary'] == 'خلاصه خبر ایران'
+    assert parsed[0]['published'] == datetime(2024, 12, 23, 8, tzinfo=timezone.utc)
+    now = datetime(2024, 12, 23, 10, tzinfo=timezone.utc)
+    assert select_news(parsed, 'iran', set(), 4, now)['link'] == 'https://example.org/iran-news'
+    assert select_news(parsed, 'iran', {fingerprint('https://example.org/iran-news')}, 4, now) is None
+    assert select_news(parsed, 'iran', set(), 1, now) is None  # too old
+    assert select_news(parsed, 'sport', set(), 4, now) is None
+    atom = ('<feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry><title>فوتبال ایران در لیگ برتر</title>'
+            '<link href="https://example.org/sport" rel="alternate"/>'
+            '<updated>2024-12-23T09:00:00Z</updated></entry></feed>')
+    sport = parse_feed(atom, 'منبع تست')
+    assert len(sport) == 1 and select_news(sport, 'sport', set(), 4, now) is not None
+    assert not matches_category({'title': 'هوش مصنوعی گوگل', 'summary': ''}, 'sport')
+    assert matches_category({'title': 'هوش مصنوعی گوگل', 'summary': ''}, 'technology')
+    sock = make('8.8.8.8', 1080)
+    news_msg = build_news_message(parsed[0], [sock, sock], True, '2024-12-23 · 10:00', 'iran')
+    assert 'https://t.me/socks?server=8.8.8.8&amp;port=1080' in news_msg
+    assert 'منبع: منبع تست' in news_msg and text_units(news_msg) <= 4096
+    # Breaking news: only fresh, high-scoring headlines qualify.
+    breaking = {'title': 'زلزله ۵ ریشتر در تهران', 'link': 'https://example.org/quake',
+                'summary': '', 'source': 'منبع تست',
+                'published': datetime(2024, 12, 23, 9, 45, tzinfo=timezone.utc)}
+    assert importance_score(breaking, now) >= 3
+    assert select_breaking([breaking], set(), 60, 3, now) is breaking
+    assert select_breaking([breaking], {fingerprint(breaking['link'])}, 60, 3, now) is None
+    old_breaking = dict(breaking, published=datetime(2024, 12, 23, 8, tzinfo=timezone.utc))
+    assert select_breaking([old_breaking], set(), 60, 3, now) is None
+    routine = {'title': 'ایران و آمریکا مذاکره می‌کنند', 'link': 'https://example.org/routine',
+               'summary': '', 'source': 'منبع تست',
+               'published': datetime(2024, 12, 23, 9, 50, tzinfo=timezone.utc)}
+    assert select_breaking([routine], set(), 60, 3, now) is None
     log('[+] offline self-test passed')
 
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--self-test']:
         self_test()
+    elif sys.argv[1:] == ['--news']:
+        run_news()
+    elif sys.argv[1:] == ['--breaking']:
+        run_breaking()
     elif sys.argv[1:]:
-        sys.exit('Usage: python bot.py [--self-test]')
+        sys.exit('Usage: python bot.py [--self-test | --news | --breaking]')
     else:
         main()

@@ -1,0 +1,64 @@
+name: Breaking News + SOCKS5
+
+# Fully automatic, no fixed posting slot: polls the Persian feeds every
+# 30 minutes, 07:00-23:00 Tehran time (never at night), and posts only a
+# very fresh headline that scores as breaking (e.g. زلزله / انفجار / حمله /
+# فوری in the headline, within the last hour). Scheduled news posts
+# (news-post.yml) keep their own five daily slots.
+# Manual runs default to dry_run=true, so nothing is posted by accident.
+# Shares the 'news-post' concurrency group so scheduled and breaking
+# runs never race on state.json.
+
+on:
+  schedule:
+    - cron: '30 3-19 * * *'  # 07:00, 07:30, ... 23:00 Tehran (UTC+3:30)
+    - cron: '0 4-19 * * *'   # 07:30, 08:00, ... 22:30 Tehran
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Check feeds without posting or saving state'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: news-post
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Offline parser and formatting checks
+        run: python bot.py --self-test
+
+      - name: Poll for breaking news
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: ${{ vars.CHANNEL_ID }}
+          CONFIG_TAG: ${{ vars.CONFIG_TAG }}
+          IRAN_CHECK: ${{ vars.IRAN_CHECK }}
+          NEWS_BREAKING_MAX_AGE_MINUTES: ${{ vars.NEWS_BREAKING_MAX_AGE_MINUTES || '60' }}
+          NEWS_BREAKING_MIN_SCORE: ${{ vars.NEWS_BREAKING_MIN_SCORE || '3' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: python bot.py --breaking
+
+      - name: Save state
+        if: ${{ always() && !cancelled() && (github.event_name != 'workflow_dispatch' || !inputs.dry_run) }}
+        run: |
+          test -f state.json || exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898308+github-actions[bot]@users.noreply.github.com'
+          git add -- state.json
+          git diff --cached --quiet && exit 0
+          git commit -m 'update breaking state [skip ci]'
+          git pull --rebase
+          git push
