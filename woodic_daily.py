@@ -259,8 +259,10 @@ def collect(kind):
         for line in decode_subscription(fetch_text(source)).splitlines():
             item = parse_config(line, kind)
             if item:
-                # One entry per host:port per type; keep the first link seen.
-                found.setdefault((item['host'], item['port']), item)
+                # Dedup by the full link, NOT host:port: the same server
+                # appears with many different passwords/UUIDs and only one
+                # credential is valid, so every distinct link must be tested.
+                found.setdefault(item['link'], item)
     log(f'[*] {kind}: {len(found)} unique candidates')
     return list(found.values())
 
@@ -748,6 +750,11 @@ def self_test():
     assert parse_config('1.2.3.4:99999', 'socks5') is None
     # SS detail: method/password survive parsing for the Xray outbound.
     assert item['detail']['method'] == 'aes-256-gcm' and item['detail']['password'] == 'pass'
+    # Same host:port, different password => distinct links (collect dedups
+    # by full link, so both credentials get tested, not just the first).
+    other_ss = 'ss://' + base64.b64encode(b'aes-256-gcm:other').decode() + '@example.org:8388'
+    assert parse_config(other_ss, 'ss')['detail']['password'] == 'other'
+    assert parse_config(ss, 'ss')['link'] != parse_config(other_ss, 'ss')['link']
     # VMess detail carries UUID, network and TLS fields.
     vmess_item = parse_config('vmess://' + base64.urlsafe_b64encode(json.dumps(
         {'add': 'example.org', 'port': 443, 'id': 'uuid-1', 'aid': 0, 'net': 'ws',
