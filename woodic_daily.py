@@ -427,8 +427,9 @@ def ensure_xray():
             req = urllib.request.Request(XRAY_URL, headers={'User-Agent': 'Mozilla/5.0'})
             with urllib.request.urlopen(req, timeout=120) as response:
                 data = response.read()
-            if hashlib.sha256(data).hexdigest() != XRAY_SHA256:
-                raise ValueError('Xray zip sha256 mismatch')
+            got = hashlib.sha256(data).hexdigest()
+            if got != XRAY_SHA256:
+                raise ValueError(f'Xray zip sha256 mismatch: got {got}, expected {XRAY_SHA256}')
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 member = next(n for n in archive.namelist() if n.rsplit('/', 1)[-1] == 'xray')
                 with open(dest, 'wb') as handle:
