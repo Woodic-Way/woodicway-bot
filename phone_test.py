@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""WoodicWay phone tester: run this on Termux (Iranian IP), test configs,
+then send only the alive ones to GitHub.
+
+GitHub then publishes them via .github/workflows/woodic-phone-publish.yml:
+  ss / vmess / vless -> TXT files, socks5 -> clickable Telegram messages.
+
+Testing here is honest and cheap: TCP connect for ss/vless/vmess, SOCKS5
+handshake for socks5. It proves the port answers from *this* phone's IP;
+it does not push HTTP traffic through the proxy (that needs v2rayNG).
+
+Usage (Termux):
+    python3 phone_test.py --dry-run            # test only, send nothing
+    GITHUB_TOKEN='...' python3 phone_test.py   # test + dispatch to GitHub
+
+Standard library only. Offline checks: python3 phone_test.py --self-test
+"""
+import argparse
+import base64
+import ipaddress
+import json
+import os
+import random
+import re
+import socket
+import sys
+import urllib.error
+import urllib.parse as url
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+
+REPO = os.getenv('WOODIC_REPO', 'Woodic-Way/woodicway-bot')
+API = 'https://api.github.com/repos/' + REPO + '/dispatches'
+TYPES = ('ss', 'vless', 'vmess', 'socks5')
+RAW = 'https://raw.githubusercontent.com/'
+SOURCES = {
+    kind: [RAW + repo + '/main/Splitted-By-Protocol/' + kind + '.txt'
+           for repo in ('barry-far/V2ray-Config', 'Epodonios/v2ray-configs')]
+    for kind in ('ss', 'vless', 'vmess')
+}
+SOURCES['socks5'] = [
+    RAW + 'monosans/proxy-list/main/proxies/socks5.txt',
+    RAW + 'TheSpeedX/PROXY-List/master/socks5.txt',
+]
+TG_SOCKS = re.compile(r'(?:https?://)?(?:t\.me|telegram\.me)/socks\?([^\s<>"\']+)', re.I)
+BARE_IP = re.compile(r'(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})')
+
+
+def log(*args):
+    print(*args, flush=True)
+
+
+def b64decode_padded(value):
+    try:
+        return base64.b64decode(value + '=' * (-len(value) % 4), altchars=b'-_', validate=True)
+    except (ValueError, UnicodeError):
+        return b''
+
+
+def valid_host(host, port):
+    try:
+        if not host or not (1 <= int(port) <= 65535):
+            return False
+        if ':' in host:  # IPv6 literal, keep it simple: accept only if parseable
+            ipaddress.ip_address(host)
+        else:
+            try:
+                ip = ipaddress.ip_address(host)
+            except ValueError:
+                return bool(re.fullmatch(r'[A-Za-z0-9.-]+', host)) and '.' in host
+            return ip.is_global
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def parse_config(line, kind):
+    """Return {'type', 'link', 'host', 'port'} or None."""
+    line = line.strip().split('#', 1)[0].strip() if kind != 'vmess' else line.strip()
+    if not line:
+        return None
+    if kind in ('ss', 'vless'):
+        if not line.lower().startswith(kind + '://'):
+            return None
+        if kind == 'ss':
+            body = line[5:].split('?', 1)[0]
+            if '@' not in body:
+                try:
+                    body = b64decode_padded(url.unquote(body)).decode()
+                except UnicodeDecodeError:
+                    return None
+            _, _, addr = body.rpartition('@')
+            parsed = url.urlsplit('//' + addr)
+        else:
+            parsed = url.urlsplit(line)
+            if not parsed.username:
+                return None
+        if not parsed.hostname or not parsed.port or not valid_host(parsed.hostname, parsed.port):
+            return None
+        return {'type': kind, 'link': line, 'host': parsed.hostname, 'port': int(parsed.port)}
+    if kind == 'vmess':
+        if not line.lower().startswith('vmess://'):
+            return None
+        try:
+            data = json.loads(b64decode_padded(line[8:].split('#', 1)[0]).decode())
+            host, port = str(data['add']), int(data['port'])
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+            return None
+        if not valid_host(host, port):
+            return None
+        return {'type': kind, 'link': line, 'host': host, 'port': port}
+    # socks5: t.me/socks link, socks5://host:port, or bare host:port
+    match = TG_SOCKS.search(line)
+    if match:
+        q = url.parse_qs(match[1])
+        if len(q.get('server', [])) != 1 or len(q.get('port', [])) != 1:
+            return None
+        host, port = q['server'][0], q['port'][0]
+    else:
+        bare = BARE_IP.fullmatch(line)
+        if bare:
+            host, port = bare.groups()
+        elif line.lower().startswith('socks5://'):
+            parsed = url.urlsplit(line)
+            if not parsed.hostname or not parsed.port:
+                return None
+            host, port = parsed.hostname, parsed.port
+        else:
+            return None
+    if not valid_host(host, port):
+        return None
+    link = 'https://t.me/socks?' + url.urlencode({'server': host, 'port': int(port)})
+    return {'type': kind, 'link': link, 'host': host, 'port': int(port)}
+
+
+def fetch_text(source):
+    req = urllib.request.Request(source, headers={'User-Agent': 'Mozilla/5.0'},
+                                  timeout=15)
+    try:
+        with urllib.request.urlopen(req) as response:
+            return response.read(30_000_000).decode('utf-8-sig', 'ignore')
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        log('[!] source unavailable:', source, type(exc).__name__)
+        return ''
+
+
+def collect(kind):
+    found = {}
+    for source in SOURCES[kind]:
+        for line in fetch_text(source).splitlines():
+            item = parse_config(line, kind)
+            if item:
+                # One entry per host:port per type; keep the first link seen.
+                found.setdefault((item['host'], item['port']), item)
+    log(f'[*] {kind}: {len(found)} unique candidates')
+    return list(found.values())
+
+
+def is_alive(item, timeout=4):
+    """TCP connect for configs; real SOCKS5 handshake for socks5."""
+    try:
+        with socket.create_connection((item['host'], item['port']), timeout=timeout) as sock:
+            if item['type'] == 'socks5':
+                sock.settimeout(timeout)
+                sock.sendall(b'\x05\x01\x00')
+                return sock.recv(2, socket.MSG_WAITALL) == b'\x05\x00'
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def test_type(kind, limit, test_limit, timeout):
+    candidates = collect(kind)
+    random.shuffle(candidates)
+    alive = []
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        jobs = {pool.submit(is_alive, item, timeout): item
+                for item in candidates[:test_limit]}
+        for job in as_completed(jobs):
+            if job.result():
+                alive.append(jobs[job])
+                if len(alive) >= limit:
+                    break
+    log(f'[*] {kind}: {len(alive)} alive (tested up to {test_limit})')
+    return alive
+
+
+def load_token():
+    token = os.getenv('GITHUB_TOKEN', '').strip()
+    if not token:
+        token_file = os.path.expanduser('~/.woodic_token')
+        if os.path.exists(token_file):
+            token = open(token_file, encoding='utf-8').read().strip()
+    return token
+
+
+def dispatch(configs, tested, token):
+    payload = json.dumps({
+        'event_type': 'woodic_test_results',
+        'client_payload': {'tested': tested, 'configs': configs},
+    }).encode()
+    req = urllib.request.Request(
+        API, data=payload, method='POST',
+        headers={'Authorization': 'Bearer ' + token,
+                 'Accept': 'application/vnd.github+json',
+                 'X-GitHub-Api-Version': '2022-11-28',
+                 'Content-Type': 'application/json',
+                 'User-Agent': 'woodic-phone-test'})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            log(f'[+] GitHub dispatch accepted: HTTP {response.status}')
+            return True
+    except urllib.error.HTTPError as exc:
+        log(f'[!] GitHub rejected dispatch: HTTP {exc.code} '
+            f'({exc.read(500).decode("utf-8", "ignore")})')
+        return False
+    except OSError as exc:
+        log('[!] GitHub connection failed:', type(exc).__name__)
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description='WoodicWay phone config tester')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='test only; do not send anything to GitHub')
+    parser.add_argument('--only', default='',
+                        help='comma-separated types, e.g. ss,socks5 (default: all)')
+    parser.add_argument('--max-per-type', type=int, default=20)
+    parser.add_argument('--test-per-type', type=int, default=150)
+    parser.add_argument('--timeout', type=float, default=4.0)
+    parser.add_argument('--tested', default='',
+                        help='label sent with results (default: date + UTC time)')
+    parser.add_argument('--payload-out', default='',
+                        help='also write the JSON payload to this file')
+    args = parser.parse_args()
+    kinds = tuple(args.only.split(',')) if args.only else TYPES
+    if any(k not in TYPES for k in kinds) or not 1 <= args.max_per_type <= 100 \
+            or not 1 <= args.test_per_type <= 1000 or args.timeout <= 0:
+        parser.error('invalid --only / --max-per-type / --test-per-type / --timeout')
+    configs = []
+    for kind in kinds:
+        configs.extend(test_type(kind, args.max_per_type, args.test_per_type, args.timeout))
+    if not configs:
+        log('[!] no alive configs; nothing sent')
+        return 1
+    tested = args.tested or 'phone ' + datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    summary = {k: sum(1 for c in configs if c['type'] == k) for k in kinds}
+    log('[*] alive summary:', summary, '| tested label:', tested)
+    if args.payload_out:
+        with open(args.payload_out, 'w', encoding='utf-8') as handle:
+            json.dump({'event_type': 'woodic_test_results',
+                       'client_payload': {'tested': tested, 'configs': configs}},
+                      handle, ensure_ascii=False, indent=2)
+    if args.dry_run:
+        log('[+] dry run: payload NOT sent. Run without --dry-run to publish.')
+        return 0
+    token = load_token()
+    if not token:
+        log('[!] GITHUB_TOKEN not set and ~/.woodic_token not found; nothing sent')
+        return 1
+    return 0 if dispatch(configs, tested, token) else 1
+
+
+def self_test():
+    # Synthetic fixtures only; no network, no GitHub call.
+    ss = 'ss://YWVzLTI1Ni1nY206cGFzcw==@example.org:8388#test'
+    item = parse_config(ss, 'ss')
+    assert item and item['host'] == 'example.org' and item['port'] == 8388
+    assert parse_config('vless://id-1@example.org:443', 'vless') is not None
+    assert parse_config('vless://example.org:443', 'vless') is None  # no user id
+    assert parse_config('ss://x@127.0.0.1:8388', 'ss') is None  # private IP
+    vmess_body = base64.urlsafe_b64encode(
+        json.dumps({'add': 'example.org', 'port': 443}).encode()).decode()
+    assert parse_config('vmess://' + vmess_body, 'vmess')['host'] == 'example.org'
+    sock = parse_config('https://t.me/socks?server=example.org&port=1080', 'socks5')
+    assert sock and sock['link'].startswith('https://t.me/socks?')
+    assert parse_config('1.2.3.4:1080', 'socks5') is not None
+    assert parse_config('1.2.3.4:99999', 'socks5') is None
+    # Live check against a real local listener (no public-IP rule here).
+    listener = socket.socket()
+    listener.bind(('127.0.0.1', 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    assert is_alive({'type': 'ss', 'host': '127.0.0.1', 'port': port}, timeout=2)
+    listener.close()
+    log('[+] phone_test self-test passed')
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--self-test']:
+        self_test()
+    else:
+        sys.exit(main())
