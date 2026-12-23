@@ -21,12 +21,15 @@ python3 phone_test.py                   # test + publish
 
 `woodic_daily.py` is a standalone copy of the same tester (old habit:
 `python -u woodic_daily.py`), so it works on its own in any folder.
-One-time Termux setup:
+One line in Termux (installs, updates, tests and sends the alive ones):
 
 ```sh
-git clone https://github.com/Woodic-Way/woodicway-bot.git woodicway-bot
-cd woodicway-bot && sh install-termux.sh
+pkg update -y && pkg install -y python git curl -y && curl -fsSL https://raw.githubusercontent.com/Woodic-Way/woodicway-bot/main/install-termux.sh -o ~/install-woodic.sh && sh ~/install-woodic.sh
 ```
+
+The first run asks for a GitHub token once and saves it privately.
+Re-run the same `sh ~/install-woodic.sh` any time to test and send again
+(add `--dry-run` to test without sending).
 
 ### 2. Automatic proxy posts (manual)
 `python bot.py` via `.github/workflows/autopost.yml` (workflow_dispatch,

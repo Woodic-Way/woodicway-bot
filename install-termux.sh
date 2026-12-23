@@ -1,20 +1,40 @@
 #!/bin/sh
-# One-time Termux setup. Run from the home directory:
-#     sh install-termux.sh
-# It installs python/git, gets the repo, backs up any old tester files,
-# and puts the standalone woodic_daily.py in the tester folder.
+# WoodicWay one-command Termux setup + run.
+#
+# First time (one line, from anywhere):
+#   pkg update -y && pkg install -y python git curl -y && \
+#   curl -fsSL https://raw.githubusercontent.com/Woodic-Way/woodicway-bot/main/install-termux.sh -o ~/install-woodic.sh && \
+#   sh ~/install-woodic.sh
+#
+# Every run after that:
+#   sh ~/install-woodic.sh
+#
+# What it does, in order:
+#   1. installs python/git if missing
+#   2. clones (or updates) the repo on main
+#   3. backs up any old tester files once, installs woodic_daily.py
+#   4. asks for a GitHub token only if none is saved yet
+#   5. tests configs from this phone's IP and sends the alive ones
+#      (use: sh ~/install-woodic.sh --dry-run to test without sending)
 set -eu
+
+DRY_RUN=0
+if [ "${1:-}" = "--dry-run" ]; then
+    DRY_RUN=1
+fi
 
 cd ~
 if command -v pkg >/dev/null 2>&1; then
     pkg update -y
-    pkg install -y python git
+    pkg install -y python git curl
 fi
 
-if [ ! -d woodicway-bot ]; then
+# Always run from the latest merged code on main.
+if [ ! -d woodicway-bot/.git ]; then
     git clone https://github.com/Woodic-Way/woodicway-bot.git woodicway-bot
 else
-    git -C woodicway-bot pull --ff-only
+    git -C woodicway-bot fetch origin
+    git -C woodicway-bot checkout -B main origin/main
 fi
 
 mkdir -p ~/woodic-tester/woodic_termux_device_tester
@@ -22,7 +42,7 @@ cd ~/woodic-tester/woodic_termux_device_tester
 
 # Keep old ChatGPT-era files, but out of the way. Never run them blindly.
 for old in woodic_daily.py woodic_dispatch.py woodic_publish.py; do
-    if [ -f "$old" ] && [ ! -f "../../woodicway-bot/$old" ]; then
+    if [ -f "$old" ] && [ ! -f ~/woodicway-bot/"$old" ]; then
         mv "$old" "$old.bak-$(date +%s)"
         echo "backed up old $old"
     fi
@@ -32,8 +52,26 @@ cp ~/woodicway-bot/woodic_daily.py .
 chmod +x woodic_daily.py
 python3 woodic_daily.py --self-test
 
-echo
-echo "Ready. Next, from this folder:"
-echo "  python -u woodic_daily.py --dry-run    # test only, send nothing"
-echo "  python -u woodic_daily.py              # test + publish to GitHub"
-echo "(Token: printf '%s' 'YOUR_PAT' > ~/.woodic_token && chmod 600 ~/.woodic_token)"
+# Token: only ask once. Stored privately, never committed.
+if [ "$DRY_RUN" -eq 0 ] && [ -z "${GITHUB_TOKEN:-}" ] && [ ! -s ~/.woodic_token ]; then
+    printf 'GitHub Personal Access Token (classic, scope: repo) - paste and Enter: '
+    stty -echo
+    IFS= read -r TOKEN || true
+    stty echo
+    printf '\n'
+    if [ -n "${TOKEN:-}" ]; then
+        printf '%s' "$TOKEN" > ~/.woodic_token
+        chmod 600 ~/.woodic_token
+        echo "token saved to ~/.woodic_token"
+    else
+        echo "no token given; running dry-run instead"
+        DRY_RUN=1
+    fi
+    unset TOKEN
+fi
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    python3 -u woodic_daily.py --dry-run
+else
+    python3 -u woodic_daily.py
+fi

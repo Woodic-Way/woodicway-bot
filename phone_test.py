@@ -135,10 +135,9 @@ def parse_config(line, kind):
 
 
 def fetch_text(source):
-    req = urllib.request.Request(source, headers={'User-Agent': 'Mozilla/5.0'},
-                                  timeout=15)
+    req = urllib.request.Request(source, headers={'User-Agent': 'Mozilla/5.0'})
     try:
-        with urllib.request.urlopen(req) as response:
+        with urllib.request.urlopen(req, timeout=15) as response:
             return response.read(30_000_000).decode('utf-8-sig', 'ignore')
     except (urllib.error.URLError, OSError, ValueError) as exc:
         log('[!] source unavailable:', source, type(exc).__name__)
@@ -284,6 +283,26 @@ def self_test():
     port = listener.getsockname()[1]
     assert is_alive({'type': 'ss', 'host': '127.0.0.1', 'port': port}, timeout=2)
     listener.close()
+    # fetch_text against a local HTTP server (guards the Request/urlopen call).
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = (ss + '\n').encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(('127.0.0.1', 0), _Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert parse_config(fetch_text(f'http://127.0.0.1:{server.server_address[1]}/').splitlines()[0], 'ss') is not None
+    finally:
+        server.shutdown()
     log('[+] phone_test self-test passed')
 
 
