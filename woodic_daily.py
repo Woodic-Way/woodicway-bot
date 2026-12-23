@@ -22,6 +22,7 @@ Standard library only. Offline checks: python3 woodic_daily.py --self-test
 import argparse
 import base64
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -393,43 +394,57 @@ def run_curl(proxy_url, connect_timeout=CONNECT_TIMEOUT, max_timeout=MAX_TIMEOUT
     return bool(result.returncode == 0 and code is not None and 200 <= code <= 299), latency
 
 
-def _xray_binary():
-    for candidate in (os.getenv('XRAY_BIN', '').strip(), os.path.expanduser('~/xray/xray')):
-        if candidate and os.access(candidate, os.X_OK):
-            return candidate
-    return shutil.which('xray')
+def _xray_version_ok(binary):
+    """True only if `binary version` reports the pinned XRAY_VERSION."""
+    try:
+        out = subprocess.run([binary, 'version'], capture_output=True,
+                             text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return bool(out) and XRAY_VERSION in out.splitlines()[0]
 
 
 def ensure_xray():
-    """Return a usable Xray binary, downloading v26.12.22 (arm64) if needed."""
-    binary = _xray_binary()
-    if binary:
-        try:
-            version = subprocess.run([binary, 'version'], capture_output=True,
-                                     text=True, timeout=10).stdout.strip().splitlines()[0]
-            log('[*] Xray:', version)
-        except (OSError, subprocess.TimeoutExpired, IndexError):
-            log('[!] Xray binary found but does not run:', binary)
-        return binary
+    """Return a usable Xray binary (pinned v26.12.22), downloading if needed.
+
+    A found binary with the wrong version is not trusted: the zip is
+    downloaded again and its sha256 verified. GitHub CDN connections from
+    Iran are often reset mid-download, so the fetch is retried 3 times.
+    """
+    env_bin = os.getenv('XRAY_BIN', '').strip()
+    if env_bin and os.access(env_bin, os.X_OK):
+        return env_bin  # explicit override; trusted as-is
+    for candidate in (os.path.expanduser('~/xray/xray'), shutil.which('xray')):
+        if candidate and os.access(candidate, os.X_OK) and _xray_version_ok(candidate):
+            log('[*] Xray:', XRAY_VERSION, candidate)
+            return candidate
     dest_dir = os.path.expanduser('~/xray')
     dest = os.path.join(dest_dir, 'xray')
-    try:
-        os.makedirs(dest_dir, exist_ok=True)
-        req = urllib.request.Request(XRAY_URL, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=120) as response:
-            data = response.read()
-        if hashlib.sha256(data).hexdigest() != XRAY_SHA256:
-            raise ValueError('Xray zip sha256 mismatch')
-        with zipfile.ZipFile(__import__('io').BytesIO(data)) as archive:
-            member = next(n for n in archive.namelist() if n.rsplit('/', 1)[-1] == 'xray')
-            with open(dest, 'wb') as handle:
-                handle.write(archive.read(member))
-        os.chmod(dest, 0o755)
-        log(f'[+] Xray {XRAY_VERSION} installed:', dest)
-        return dest
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile, urllib.error.URLError) as exc:
-        log('[!] Xray download failed:', type(exc).__name__, exc)
-        return None
+    last_exc = None
+    for attempt in (1, 2, 3):
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            req = urllib.request.Request(XRAY_URL, headers={'User-Agent': 'Mozilla/5.0'})
+            with urllib.request.urlopen(req, timeout=120) as response:
+                data = response.read()
+            if hashlib.sha256(data).hexdigest() != XRAY_SHA256:
+                raise ValueError('Xray zip sha256 mismatch')
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                member = next(n for n in archive.namelist() if n.rsplit('/', 1)[-1] == 'xray')
+                with open(dest, 'wb') as handle:
+                    handle.write(archive.read(member))
+            os.chmod(dest, 0o755)
+            if not _xray_version_ok(dest):
+                raise ValueError('extracted Xray is not version ' + XRAY_VERSION)
+            log(f'[+] Xray {XRAY_VERSION} installed:', dest)
+            return dest
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile, urllib.error.URLError) as exc:
+            last_exc = exc
+            log(f'[!] Xray download attempt {attempt}/3 failed:', type(exc).__name__, exc)
+            if attempt < 3:
+                time.sleep(2)
+    log('[!] Xray download failed:', type(last_exc).__name__, last_exc)
+    return None
 
 
 class _LocalPorts:
@@ -745,6 +760,17 @@ def self_test():
     assert parse_curl_output('') == (None, None)
     assert _proxy_url('example.org', 1080) == 'socks5h://example.org:1080'
     assert _proxy_url('::1', 1080) == 'socks5h://[::1]:1080'
+    # Xray version gate: only the pinned 26.12.22 counts as usable.
+    fake_dir = tempfile.mkdtemp()
+    good = os.path.join(fake_dir, 'xray-good')
+    bad = os.path.join(fake_dir, 'xray-bad')
+    for path, line in ((good, 'Xray 26.12.22 (Xray, Penetration Test Tools)'),
+                       (bad, 'Xray 9.9.9 (Xray, Penetration Test Tools)')):
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write('#!/bin/sh\necho "' + line + '"\n')
+        os.chmod(path, 0o755)
+    assert _xray_version_ok(good) and not _xray_version_ok(bad)
+    assert not _xray_version_ok(os.path.join(fake_dir, 'missing'))
     # fetch_text against a local HTTP server (guards the Request/urlopen call).
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread

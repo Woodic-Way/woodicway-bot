@@ -72,14 +72,42 @@ if command -v pkg >/dev/null 2>&1; then
 fi
 
 # Xray-core for SS/VMess/VLESS (pinned; verify before trusting it).
+# Best effort only: GitHub CDN connections are often reset mid-download
+# from Iran, and a transient curl failure must not kill the whole run.
+# Partial downloads are kept for resume (-C -); a complete-but-corrupt
+# zip is dropped and re-fetched. If Xray still fails, woodic_daily.py
+# retries the download itself and SOCKS5 is tested regardless.
 if [ ! -x ~/xray/xray ] || ! ~/xray/xray version 2>/dev/null | grep -q '26.12.22'; then
     echo "installing Xray 26.12.22 (android-arm64)..."
     mkdir -p ~/xray
-    curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-android-arm64-v8a.zip -o /tmp/xray.zip
-    printf 'ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373  /tmp/xray.zip\n' | sha256sum -c -
-    python3 -m zipfile -e /tmp/xray.zip ~/xray
-    chmod +x ~/xray/xray
-    ~/xray/xray version | head -1
+    XRAY_OK=0
+    attempt=1
+    while [ "$attempt" -le 3 ]; do
+        if curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 3 -C - \
+                https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-android-arm64-v8a.zip \
+                -o ~/xray/xray.zip; then
+            if printf 'ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373  ~/xray/xray.zip\n' | sha256sum -c - >/dev/null 2>&1 \
+               && python3 -m zipfile -e ~/xray/xray.zip ~/xray \
+               && chmod +x ~/xray/xray \
+               && ~/xray/xray version 2>/dev/null | grep -q '26.12.22'; then
+                XRAY_OK=1
+                break
+            fi
+            echo "Xray zip downloaded but checksum/extract failed; retrying fresh..." >&2
+            rm -f ~/xray/xray.zip
+        else
+            echo "Xray download failed (attempt $attempt/3); keeping partial file for resume..." >&2
+        fi
+        attempt=$((attempt + 1))
+    done
+    if [ "$XRAY_OK" -eq 1 ]; then
+        rm -f ~/xray/xray.zip
+        ~/xray/xray version | head -1
+    else
+        echo "WARNING: could not install Xray after 3 attempts." >&2
+        echo "Check the connection / free space (df -h), then re-run: sh ~/install-woodic.sh" >&2
+        echo "woodic_daily.py will retry the download; SOCKS5 is tested regardless." >&2
+    fi
 fi
 
 # Self-update: ~/install-woodic.sh is a separate download and goes stale.
