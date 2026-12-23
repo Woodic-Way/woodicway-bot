@@ -29,6 +29,42 @@ for arg in "$@"; do
     esac
 done
 
+# Token FIRST: if it is not entered here, nothing is tested or sent.
+# (Paste with long-press on the keyboard, then press Enter.)
+valid_token() {
+    printf '%s' "$1" | grep -Eq '^(gh[pousr]_|github_pat_)[A-Za-z0-9_]+$'
+}
+if [ "$DRY_RUN" -eq 0 ] && [ "$ASK_TOKEN" -eq 0 ]; then
+    if [ -n "${GITHUB_TOKEN:-}" ] && valid_token "$GITHUB_TOKEN"; then
+        echo "GitHub token: using GITHUB_TOKEN from environment"
+    elif [ -s ~/.woodic_token ] && valid_token "$(head -n 1 ~/.woodic_token)"; then
+        echo "GitHub token: using saved ~/.woodic_token (run with --ask-token to replace it)"
+    else
+        ASK_TOKEN=1
+    fi
+fi
+if [ "$DRY_RUN" -eq 0 ] && [ "$ASK_TOKEN" -eq 1 ]; then
+    attempts=0
+    while [ "$attempts" -lt 3 ]; do
+        echo "Enter your GitHub token (classic, scope: repo), then press Enter:"
+        IFS= read -r TOKEN || true
+        if valid_token "${TOKEN:-}"; then
+            printf '%s' "$TOKEN" > ~/.woodic_token
+            chmod 600 ~/.woodic_token
+            echo "token saved to ~/.woodic_token"
+            unset TOKEN
+            break
+        fi
+        echo "That does not look like a GitHub token (expected ghp_... or github_pat_...)"
+        attempts=$((attempts + 1))
+        unset TOKEN
+    done
+    if [ ! -s ~/.woodic_token ] || ! valid_token "$(head -n 1 ~/.woodic_token)"; then
+        echo "No valid token entered; stopping before any test."
+        exit 1
+    fi
+fi
+
 cd ~
 if command -v pkg >/dev/null 2>&1; then
     pkg update -y
@@ -74,43 +110,6 @@ done
 cp ~/woodicway-bot/woodic_daily.py .
 chmod +x woodic_daily.py
 python3 woodic_daily.py --self-test
-
-# Token: reuse a *valid* saved token; otherwise ask (also with --ask-token).
-# A saved file with garbage in it (e.g. pasted text) must never be used.
-valid_token() {
-    printf '%s' "$1" | grep -Eq '^(gh[pousr]_|github_pat_)[A-Za-z0-9_]+$'
-}
-saved_token() {
-    [ -s ~/.woodic_token ] && head -n 1 ~/.woodic_token
-}
-
-if [ "$DRY_RUN" -eq 0 ] && [ "$ASK_TOKEN" -eq 0 ]; then
-    if [ -n "${GITHUB_TOKEN:-}" ] && valid_token "$GITHUB_TOKEN"; then
-        echo "GitHub token: using GITHUB_TOKEN from environment"
-    elif valid_token "$(saved_token)"; then
-        echo "GitHub token: using saved ~/.woodic_token (run with --ask-token to replace it)"
-    else
-        echo "GitHub token: no valid token found; please enter one"
-        ASK_TOKEN=1
-    fi
-fi
-
-if [ "$DRY_RUN" -eq 0 ] && [ "$ASK_TOKEN" -eq 1 ]; then
-    printf 'GitHub Personal Access Token (classic, scope: repo) - paste and Enter: '
-    stty -echo 2>/dev/null || true
-    IFS= read -r TOKEN || true
-    stty echo 2>/dev/null || true
-    printf '\n'
-    if valid_token "${TOKEN:-}"; then
-        printf '%s' "$TOKEN" > ~/.woodic_token
-        chmod 600 ~/.woodic_token
-        echo "token saved to ~/.woodic_token"
-    else
-        echo "That does not look like a GitHub token (expected ghp_... or github_pat_...); not saved"
-        DRY_RUN=1
-    fi
-    unset TOKEN
-fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
     python3 -u woodic_daily.py --dry-run
