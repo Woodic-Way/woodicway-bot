@@ -19,9 +19,14 @@
 set -eu
 
 DRY_RUN=0
-if [ "${1:-}" = "--dry-run" ]; then
-    DRY_RUN=1
-fi
+ASK_TOKEN=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) DRY_RUN=1 ;;
+        --ask-token) ASK_TOKEN=1 ;;
+        *) echo "unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
 
 cd ~
 if command -v pkg >/dev/null 2>&1; then
@@ -52,8 +57,11 @@ cp ~/woodicway-bot/woodic_daily.py .
 chmod +x woodic_daily.py
 python3 woodic_daily.py --self-test
 
-# Token: only ask once. Stored privately, never committed.
-if [ "$DRY_RUN" -eq 0 ] && [ -z "${GITHUB_TOKEN:-}" ] && [ ! -s ~/.woodic_token ]; then
+# Token: ask only if none is saved yet (or with --ask-token to replace it).
+# Stored privately, never committed.
+if [ "$DRY_RUN" -eq 0 ] && { [ -n "${GITHUB_TOKEN:-}" ] || [ -s ~/.woodic_token ]; } && [ "$ASK_TOKEN" -eq 0 ]; then
+    echo "GitHub token: using saved token (run with --ask-token to enter a new one)"
+elif [ "$DRY_RUN" -eq 0 ] && { [ "$ASK_TOKEN" -eq 1 ] || { [ -z "${GITHUB_TOKEN:-}" ] && [ ! -s ~/.woodic_token ]; }; }; then
     printf 'GitHub Personal Access Token (classic, scope: repo) - paste and Enter: '
     stty -echo
     IFS= read -r TOKEN || true

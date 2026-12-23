@@ -4,8 +4,10 @@ Woodicway Telegram Auto Bot
 
 ### 1. Phone-tested configs (semi-automatic)
 Tested on a phone with an Iranian IP via Termux using `phone_test.py`
-(TCP connect for SS / VMess / VLESS, SOCKS5 handshake for SOCKS5), then
-sent to GitHub (`repository_dispatch: woodic_test_results`). Published by
+(3s timeout, 20 parallel, up to 2000 candidates for SOCKS5 and 500 for
+others, keep all alive ones; TCP connect for SS / VMess / VLESS, SOCKS5
+handshake for SOCKS5), then sent to GitHub
+(`repository_dispatch: woodic_test_results`). Published by
 `.github/workflows/woodic-phone-publish.yml`:
 SOCKS5 as clickable channel messages, SS / VMess / VLESS as TXT files.
 
@@ -27,7 +29,8 @@ One line in Termux (installs, updates, tests and sends the alive ones):
 pkg update -y && pkg install -y python git curl -y && curl -fsSL https://raw.githubusercontent.com/Woodic-Way/woodicway-bot/main/install-termux.sh -o ~/install-woodic.sh && sh ~/install-woodic.sh
 ```
 
-The first run asks for a GitHub token once and saves it privately.
+The first run asks for a GitHub token once and saves it privately; later
+runs reuse it and say so (add `--ask-token` to enter a new one).
 Re-run the same `sh ~/install-woodic.sh` any time to test and send again
 (add `--dry-run` to test without sending).
 
