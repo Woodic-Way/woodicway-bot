@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""WoodicWay phone tester: run this on Termux (Iranian IP), test configs,
-then send only the alive ones to GitHub.
+"""WoodicWay phone tester: run this on Termux (Iranian IP), test configs
+for real, then send only the alive ones to GitHub.
+
+Testing (the original method):
+  SOCKS5        direct curl with socks5h:// (remote DNS), HTTPS check
+  SS/VMess/VLESS Xray-core outbound -> local SOCKS -> curl HTTPS check
+A config counts as alive only if a real HTTPS request through it
+returns HTTP 200-299. Latency (ms) is recorded for every alive config.
 
 GitHub then publishes them via .github/workflows/woodic-phone-publish.yml:
   ss / vmess / vless -> TXT files, socks5 -> clickable Telegram messages.
 
-Testing here is honest and cheap: TCP connect for ss/vless/vmess, SOCKS5
-handshake for socks5. It proves the port answers from *this* phone's IP;
-it does not push HTTP traffic through the proxy (that needs v2rayNG).
 
 Usage (Termux, from any folder):
     python3 woodic_daily.py --dry-run          # test only, send nothing
@@ -18,16 +21,23 @@ Standard library only. Offline checks: python3 woodic_daily.py --self-test
 """
 import argparse
 import base64
+import hashlib
 import ipaddress
 import json
 import os
 import random
 import re
+import shutil
 import socket
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse as url
 import urllib.request
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
@@ -36,6 +46,14 @@ API = 'https://api.github.com/repos/' + REPO + '/dispatches'
 TYPES = ('ss', 'vless', 'vmess', 'socks5')
 # Original phone-tester tuning: 3s timeout, 20 parallel, 2000 SOCKS5 / 500 others.
 TEST_LIMITS = {'socks5': 2000, 'ss': 500, 'vless': 500, 'vmess': 500}
+CONNECT_TIMEOUT = 3
+MAX_TIMEOUT = 5
+TEST_URL = 'https://www.cloudflare.com/cdn-cgi/trace'
+LOCAL_SOCKS_BASE = 10808
+XRAY_VERSION = '26.12.22'
+XRAY_URL = ('https://github.com/XTLS/Xray-core/releases/download/v'
+            + XRAY_VERSION + '/Xray-android-arm64-v8a.zip')
+XRAY_SHA256 = 'ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373'
 RAW = 'https://raw.githubusercontent.com/'
 SOURCES = {
     kind: [RAW + repo + '/main/Splitted-By-Protocol/' + kind + '.txt'
@@ -102,14 +120,30 @@ def parse_config(line, kind):
     if kind in ('ss', 'vless'):
         if not line.lower().startswith(kind + '://'):
             return None
+        query = {}
+        detail = {}
         if kind == 'ss':
-            body = line[5:].split('?', 1)[0]
+            body, _, qpart = line[5:].partition('?')
+            if qpart:
+                query = {k: v[0] for k, v in url.parse_qs(qpart).items()}
             if '@' not in body:
                 try:
                     body = b64decode_padded(url.unquote(body)).decode()
                 except UnicodeDecodeError:
                     return None
-            _, _, addr = body.rpartition('@')
+            auth, sep, addr = body.rpartition('@')
+            if not sep or not auth:
+                return None
+            if ':' not in auth:
+                # SIP002 form: userinfo is base64 of "method:password".
+                try:
+                    auth = b64decode_padded(auth).decode()
+                except UnicodeDecodeError:
+                    return None
+            method, sep, password = auth.partition(':')
+            if not sep or not method or not password:
+                return None
+            detail = {'method': method, 'password': password, 'query': query}
             try:
                 parsed = url.urlsplit('//' + addr)
             except ValueError:
@@ -121,10 +155,13 @@ def parse_config(line, kind):
                 return None
             if not parsed.username:
                 return None
+            query = {k: v[0] for k, v in url.parse_qs(parsed.query).items()}
+            detail = {'uuid': parsed.username, 'query': query}
         port = _port(parsed)
         if not parsed.hostname or not port or not valid_host(parsed.hostname, port):
             return None
-        return {'type': kind, 'link': line, 'host': parsed.hostname, 'port': port}
+        return {'type': kind, 'link': line, 'host': parsed.hostname, 'port': port,
+                'detail': detail}
     if kind == 'vmess':
         if not line.lower().startswith('vmess://'):
             return None
@@ -135,7 +172,17 @@ def parse_config(line, kind):
             return None
         if not valid_host(host, port):
             return None
-        return {'type': kind, 'link': line, 'host': host, 'port': port}
+        detail = {'id': str(data.get('id', '')), 'aid': int(data.get('aid', 0) or 0),
+                  'net': str(data.get('net', 'tcp') or 'tcp'),
+                  'type': str(data.get('type', 'none') or 'none'),
+                  'host': str(data.get('host', '') or ''),
+                  'path': str(data.get('path', '') or ''),
+                  'tls': str(data.get('tls', '') or ''),
+                  'sni': str(data.get('sni', '') or data.get('serverName', '') or ''),
+                  'fp': str(data.get('fp', '') or ''),
+                  'alpn': str(data.get('alpn', '') or '')}
+        return {'type': kind, 'link': line, 'host': host, 'port': port,
+                'detail': detail}
     # socks5: t.me/socks link, socks5://host:port, or bare host:port
     match = TG_SOCKS.search(line)
     if match:
@@ -161,7 +208,7 @@ def parse_config(line, kind):
     if not valid_host(host, port):
         return None
     link = 'https://t.me/socks?' + url.urlencode({'server': host, 'port': int(port)})
-    return {'type': kind, 'link': link, 'host': host, 'port': int(port)}
+    return {'type': kind, 'link': link, 'host': host, 'port': int(port), 'detail': {}}
 
 
 def fetch_text(source):
@@ -215,29 +262,264 @@ def collect(kind):
     return list(found.values())
 
 
-def is_alive(item, timeout=3):
-    """TCP connect for configs; real SOCKS5 handshake for socks5."""
+def _truthy(value):
+    return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _tls_settings(detail, query):
+    settings = {'serverName': detail.get('sni') or query.get('sni') or detail.get('host') or ''}
+    if detail.get('fp') or query.get('fp'):
+        settings['fingerprint'] = detail.get('fp') or query.get('fp')
+    if _truthy(query.get('allowInsecure', query.get('insecure', ''))):
+        settings['allowInsecure'] = True
+    alpn = detail.get('alpn') or query.get('alpn') or ''
+    if alpn:
+        settings['alpn'] = [part.strip() for part in alpn.split(',') if part.strip()]
+    return settings
+
+
+def _stream_settings(item):
+    """Build Xray streamSettings from a parsed config's detail."""
+    kind, detail = item['type'], item.get('detail', {})
+    query = detail.get('query', {}) if kind != 'vmess' else {}
+    network = detail.get('net', 'tcp') if kind == 'vmess' else query.get('type', 'tcp')
+    security = detail.get('tls', '') if kind == 'vmess' else query.get('security', '')
+    settings = {'network': network}
+    if security == 'reality':
+        reality = {'serverName': detail.get('sni') or query.get('sni') or '',
+                   'publicKey': query.get('pbk', ''), 'shortId': query.get('sid', '')}
+        if query.get('fp'):
+            reality['fingerprint'] = query['fp']
+        settings['security'] = 'reality'
+        settings['realitySettings'] = reality
+    elif security == 'tls':
+        settings['security'] = 'tls'
+        settings['tlsSettings'] = _tls_settings(detail, query)
+    if network == 'ws':
+        host = detail.get('host') or query.get('host') or ''
+        settings['wsSettings'] = {'path': detail.get('path') or query.get('path') or '/',
+                                  'headers': {'Host': host} if host else {}}
+    elif network == 'grpc':
+        settings['grpcSettings'] = {'serviceName': query.get('serviceName', '') or detail.get('path', ''),
+                                    'authority': query.get('authority', ''),
+                                    'multiMode': query.get('mode', '') == 'multi'}
+    elif network == 'h2':
+        settings['h2Settings'] = {'path': detail.get('path') or query.get('path') or '/',
+                                  'headers': {'Host': detail.get('host') or query.get('host') or ''}}
+    elif network == 'tcp':
+        header = detail.get('type') if kind == 'vmess' else query.get('headerType', 'none')
+        if header == 'http':
+            host = detail.get('host') or query.get('host') or ''
+            settings['tcpSettings'] = {'header': {'type': 'http', 'request': {
+                'path': [detail.get('path') or query.get('path') or '/'],
+                'headers': {'Host': [host]} if host else {}}}}
+    elif network == 'xhttp':
+        settings['xhttpSettings'] = {'path': detail.get('path') or query.get('path') or '/',
+                                     'host': detail.get('host') or query.get('host') or ''}
+    elif network == 'kcp':
+        settings['kcpSettings'] = {'header': {'type': detail.get('type') if kind == 'vmess' else 'none'}}
+    return settings
+
+
+def build_xray_config(item, local_port):
+    """One temporary Xray config: local SOCKS inbound -> single outbound."""
+    kind, detail = item['type'], item.get('detail', {})
+    query = detail.get('query', {}) if kind != 'vmess' else {}
+    if kind == 'ss':
+        outbound = {'tag': 'proxy', 'protocol': 'shadowsocks',
+                    'settings': {'servers': [{'address': item['host'], 'port': item['port'],
+                                               'method': detail.get('method', ''),
+                                               'password': detail.get('password', '')}]}}
+        if query.get('security') == 'tls':
+            outbound['streamSettings'] = _stream_settings(item)
+    elif kind == 'vmess':
+        outbound = {'tag': 'proxy', 'protocol': 'vmess',
+                    'settings': {'vnext': [{'address': item['host'], 'port': item['port'],
+                                            'users': [{'id': detail.get('id', ''),
+                                                       'alterId': int(detail.get('aid', 0) or 0),
+                                                       'security': 'auto',
+                                                       'encryption': 'auto'}]}]},
+                    'streamSettings': _stream_settings(item)}
+    elif kind == 'vless':
+        user = {'id': detail.get('uuid', ''),
+                'encryption': query.get('encryption', 'none')}
+        if query.get('flow'):
+            user['flow'] = query['flow']
+        outbound = {'tag': 'proxy', 'protocol': 'vless',
+                    'settings': {'vnext': [{'address': item['host'], 'port': item['port'],
+                                            'users': [user]}]},
+                    'streamSettings': _stream_settings(item)}
+    else:
+        raise ValueError('no Xray outbound for ' + kind)
+    return {'log': {'loglevel': 'error'},
+            'inbounds': [{'tag': 'local', 'port': local_port, 'listen': '127.0.0.1',
+                          'protocol': 'socks',
+                          'settings': {'auth': 'noauth', 'udp': True}}],
+            'outbounds': [outbound],
+            'routing': {'domainStrategy': 'IPOnDemand',
+                        'rules': [{'type': 'field', 'outboundTag': 'proxy',
+                                   'network': 'tcp,udp'}]}}
+
+
+def _proxy_url(host, port):
+    return 'socks5h://[%s]:%d' % (host, port) if ':' in host else 'socks5h://%s:%d' % (host, port)
+
+
+def parse_curl_output(text):
+    """Parse curl -w '%{http_code} %{time_total}' output -> (code, latency_ms)."""
+    parts = (text or '').strip().split()
+    if len(parts) != 2:
+        return None, None
     try:
-        with socket.create_connection((item['host'], item['port']), timeout=timeout) as sock:
-            if item['type'] == 'socks5':
-                sock.settimeout(timeout)
-                sock.sendall(b'\x05\x01\x00')
-                return sock.recv(2, socket.MSG_WAITALL) == b'\x05\x00'
-            return True
+        return int(parts[0]), round(float(parts[1]) * 1000)
+    except ValueError:
+        return None, None
+
+
+def run_curl(proxy_url, connect_timeout=CONNECT_TIMEOUT, max_timeout=MAX_TIMEOUT):
+    """Real HTTPS request through a SOCKS5 proxy (socks5h: remote DNS).
+    Alive only on HTTP 200-299. Returns (alive, latency_ms)."""
+    if not shutil.which('curl'):
+        return False, None
+    try:
+        result = subprocess.run(
+            ['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code} %{time_total}',
+             '--connect-timeout', str(connect_timeout), '--max-time', str(max_timeout),
+             '--proxy', proxy_url, TEST_URL],
+            capture_output=True, text=True, timeout=max_timeout + 2)
+    except (OSError, subprocess.TimeoutExpired):
+        return False, None
+    code, latency = parse_curl_output(result.stdout)
+    return bool(result.returncode == 0 and code is not None and 200 <= code <= 299), latency
+
+
+def _xray_binary():
+    for candidate in (os.getenv('XRAY_BIN', '').strip(), os.path.expanduser('~/xray/xray')):
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which('xray')
+
+
+def ensure_xray():
+    """Return a usable Xray binary, downloading v26.12.22 (arm64) if needed."""
+    binary = _xray_binary()
+    if binary:
+        try:
+            version = subprocess.run([binary, 'version'], capture_output=True,
+                                     text=True, timeout=10).stdout.strip().splitlines()[0]
+            log('[*] Xray:', version)
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            log('[!] Xray binary found but does not run:', binary)
+        return binary
+    dest_dir = os.path.expanduser('~/xray')
+    dest = os.path.join(dest_dir, 'xray')
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+        req = urllib.request.Request(XRAY_URL, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=120) as response:
+            data = response.read()
+        if hashlib.sha256(data).hexdigest() != XRAY_SHA256:
+            raise ValueError('Xray zip sha256 mismatch')
+        with zipfile.ZipFile(__import__('io').BytesIO(data)) as archive:
+            member = next(n for n in archive.namelist() if n.rsplit('/', 1)[-1] == 'xray')
+            with open(dest, 'wb') as handle:
+                handle.write(archive.read(member))
+        os.chmod(dest, 0o755)
+        log(f'[+] Xray {XRAY_VERSION} installed:', dest)
+        return dest
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, urllib.error.URLError) as exc:
+        log('[!] Xray download failed:', type(exc).__name__, exc)
+        return None
+
+
+class _LocalPorts:
+    """Hand out unique local SOCKS ports starting at LOCAL_SOCKS_BASE."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._next = LOCAL_SOCKS_BASE
+        self._used = set()
+
+    def alloc(self):
+        with self._lock:
+            while True:
+                port = self._next
+                self._next += 1
+                if port not in self._used:
+                    self._used.add(port)
+                    return port
+
+    def release(self, port):
+        with self._lock:
+            self._used.discard(port)
+
+
+def _wait_port(port, timeout=2.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.2):
+                return True
+        except OSError:
+            time.sleep(0.05)
+    return False
+
+
+def test_xray(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT, max_timeout=MAX_TIMEOUT):
+    """Run Xray with this config, then curl HTTPS through its local SOCKS.
+    Xray starting alone is not enough: the real request must succeed."""
+    if not xray_bin:
+        return False, None
+    port = ports.alloc()
+    config_file = None
+    proc = None
+    try:
+        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False,
+                                         encoding='utf-8') as handle:
+            json.dump(build_xray_config(item, port), handle)
+            config_file = handle.name
+        proc = subprocess.Popen([xray_bin, 'run', '-c', config_file],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not _wait_port(port) or proc.poll() is not None:
+            return False, None
+        return run_curl(_proxy_url('127.0.0.1', port), connect_timeout, max_timeout)
     except (OSError, ValueError):
-        return False
+        return False, None
+    finally:
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        ports.release(port)
+        if config_file:
+            try:
+                os.unlink(config_file)
+            except OSError:
+                pass
 
 
-def test_type(kind, limit, test_limit, timeout):
+def test_one(item, xray_bin, ports, connect_timeout=CONNECT_TIMEOUT, max_timeout=MAX_TIMEOUT):
+    if item['type'] == 'socks5':
+        return run_curl(_proxy_url(item['host'], item['port']), connect_timeout, max_timeout)
+    return test_xray(item, xray_bin, ports, connect_timeout, max_timeout)
+
+
+def test_type(kind, limit, test_limit, timeout, xray_bin=None, max_timeout=MAX_TIMEOUT):
     candidates = collect(kind)
     random.shuffle(candidates)
     alive = []
+    ports = _LocalPorts()
     with ThreadPoolExecutor(max_workers=20) as pool:
-        jobs = {pool.submit(is_alive, item, timeout): item
+        jobs = {pool.submit(test_one, item, xray_bin, ports, timeout, max_timeout): item
                 for item in candidates[:test_limit]}
         for job in as_completed(jobs):
-            if job.result():
-                alive.append(jobs[job])
+            ok, latency = job.result()
+            if ok:
+                item = jobs[job]
+                item['latency_ms'] = latency
+                alive.append(item)
                 if limit > 0 and len(alive) >= limit:
                     break
     log(f'[*] {kind}: {len(alive)} alive (tested up to {test_limit})')
@@ -341,7 +623,12 @@ def main():
     parser.add_argument('--test-per-type', type=int, default=None,
                         help='test at most N candidates per type (default: auto: '
                              '2000 for socks5, 500 for others)')
-    parser.add_argument('--timeout', type=float, default=3.0)
+    parser.add_argument('--timeout', type=float, default=3.0,
+                        help='connect timeout in seconds (default: 3)')
+    parser.add_argument('--max-timeout', type=float, default=5.0,
+                        help='total curl timeout in seconds (default: 5)')
+    parser.add_argument('--xray-bin', default='',
+                        help='path to xray binary (default: ~/xray/xray or PATH)')
     parser.add_argument('--tested', default='',
                         help='label sent with results (default: date + UTC time)')
     parser.add_argument('--payload-out', default='',
@@ -350,12 +637,30 @@ def main():
     kinds = tuple(args.only.split(',')) if args.only else TYPES
     if any(k not in TYPES for k in kinds) or not 0 <= args.max_per_type <= 1000 \
             or (args.test_per_type is not None and not 1 <= args.test_per_type <= 10000) \
-            or args.timeout <= 0:
+            or args.timeout <= 0 or args.max_timeout <= 0:
         parser.error('invalid --only / --max-per-type / --test-per-type / --timeout')
+    if not shutil.which('curl'):
+        log('[!] curl not found; install it first (pkg install curl)')
+        return 1
+    xray_bin = None
+    if any(kind in ('ss', 'vless', 'vmess') for kind in kinds):
+        if args.xray_bin:
+            xray_bin = args.xray_bin if os.access(args.xray_bin, os.X_OK) else None
+            if not xray_bin:
+                log('[!] --xray-bin not executable:', args.xray_bin)
+        else:
+            xray_bin = ensure_xray()
+        if not xray_bin:
+            log('[!] Xray unavailable; SS/VMess/VLESS will be skipped (SOCKS5 still tested)')
+            kinds = tuple(k for k in kinds if k == 'socks5')
+            if not kinds:
+                log('[!] no testable kinds left')
+                return 1
     configs = []
     for kind in kinds:
         test_limit = args.test_per_type if args.test_per_type else TEST_LIMITS.get(kind, 500)
-        configs.extend(test_type(kind, args.max_per_type, test_limit, args.timeout))
+        configs.extend(test_type(kind, args.max_per_type, test_limit, args.timeout,
+                                  xray_bin=xray_bin, max_timeout=args.max_timeout))
     if not configs:
         log('[!] no alive configs; nothing sent')
         return 1
@@ -408,13 +713,38 @@ def self_test():
     assert sock and sock['link'].startswith('https://t.me/socks?')
     assert parse_config('1.2.3.4:1080', 'socks5') is not None
     assert parse_config('1.2.3.4:99999', 'socks5') is None
-    # Live check against a real local listener (no public-IP rule here).
-    listener = socket.socket()
-    listener.bind(('127.0.0.1', 0))
-    listener.listen(1)
-    port = listener.getsockname()[1]
-    assert is_alive({'type': 'ss', 'host': '127.0.0.1', 'port': port}, timeout=2)
-    listener.close()
+    # SS detail: method/password survive parsing for the Xray outbound.
+    assert item['detail']['method'] == 'aes-256-gcm' and item['detail']['password'] == 'pass'
+    # VMess detail carries UUID, network and TLS fields.
+    vmess_item = parse_config('vmess://' + base64.urlsafe_b64encode(json.dumps(
+        {'add': 'example.org', 'port': 443, 'id': 'uuid-1', 'aid': 0, 'net': 'ws',
+         'host': 'cdn.example.org', 'path': '/ws', 'tls': 'tls',
+         'sni': 'sni.example.org', 'fp': 'chrome'}).encode()).decode(), 'vmess')
+    assert vmess_item['detail']['id'] == 'uuid-1' and vmess_item['detail']['net'] == 'ws'
+    # VLESS Reality detail.
+    vless_item = parse_config(
+        'vless://uuid-2@example.org:443?type=ws&security=reality&pbk=PUBKEY&sid=abcd'
+        '&flow=xtls-rprx-vision&sni=sni.example.org&path=/v&fp=chrome', 'vless')
+    assert vless_item['detail']['query']['pbk'] == 'PUBKEY'
+    # Xray configs: inbound SOCKS + correct outbound per protocol.
+    ss_cfg = build_xray_config(item, 10808)
+    assert ss_cfg['inbounds'][0]['protocol'] == 'socks' and ss_cfg['inbounds'][0]['port'] == 10808
+    assert ss_cfg['outbounds'][0]['protocol'] == 'shadowsocks'
+    assert ss_cfg['outbounds'][0]['settings']['servers'][0]['method'] == 'aes-256-gcm'
+    vmess_cfg = build_xray_config(vmess_item, 10809)
+    assert vmess_cfg['outbounds'][0]['protocol'] == 'vmess'
+    assert vmess_cfg['outbounds'][0]['streamSettings']['security'] == 'tls'
+    assert vmess_cfg['outbounds'][0]['streamSettings']['wsSettings']['path'] == '/ws'
+    vless_cfg = build_xray_config(vless_item, 10810)
+    assert vless_cfg['outbounds'][0]['protocol'] == 'vless'
+    assert vless_cfg['outbounds'][0]['streamSettings']['security'] == 'reality'
+    assert vless_cfg['outbounds'][0]['streamSettings']['realitySettings']['publicKey'] == 'PUBKEY'
+    # curl output parsing: only HTTP 200-299 counts, latency is recorded.
+    assert parse_curl_output('200 0.123') == (200, 123)
+    assert parse_curl_output('404 1.5') == (404, 1500)
+    assert parse_curl_output('') == (None, None)
+    assert _proxy_url('example.org', 1080) == 'socks5h://example.org:1080'
+    assert _proxy_url('::1', 1080) == 'socks5h://[::1]:1080'
     # fetch_text against a local HTTP server (guards the Request/urlopen call).
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread

@@ -3,10 +3,13 @@ Woodicway Telegram Auto Bot
 ## Flows
 
 ### 1. Phone-tested configs (semi-automatic)
-Tested on a phone with an Iranian IP via Termux using `phone_test.py`
-(3s timeout, 20 parallel, up to 2000 candidates for SOCKS5 and 500 for
-others, keep all alive ones; TCP connect for SS / VMess / VLESS, SOCKS5
-handshake for SOCKS5). SS/VLESS/VMess candidates come from the built-in
+Tested for real on a phone with an Iranian IP via Termux using
+`woodic_daily.py` (3s connect / 5s total, 20 parallel, up to 2000
+candidates for SOCKS5 and 500 for others, keep all alive ones): SOCKS5 is
+tested directly with `curl --proxy socks5h://` against
+`https://www.cloudflare.com/cdn-cgi/trace`; SS / VMess / VLESS run through
+Xray-core 26.12.22 (local SOCKS) and the same HTTPS check. A config counts
+as alive only on HTTP 200-299, and its latency is recorded. SS/VLESS/VMess candidates come from the built-in
 repos plus the subscription bundles in
 `WoodicWay/main/sublinks.txt` (same index as `bot.py`); SOCKS5 uses only
 updated SOCKS5 lists (monosans, hourly; TheSpeedX/SOCKS-List), then sent to GitHub
