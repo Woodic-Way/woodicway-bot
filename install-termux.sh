@@ -71,6 +71,17 @@ if command -v pkg >/dev/null 2>&1; then
     pkg install -y python git curl
 fi
 
+# Xray-core for SS/VMess/VLESS (pinned; verify before trusting it).
+if [ ! -x ~/xray/xray ] || ! ~/xray/xray version 2>/dev/null | grep -q '26.12.22'; then
+    echo "installing Xray 26.12.22 (android-arm64)..."
+    mkdir -p ~/xray
+    curl -fsSL https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-android-arm64-v8a.zip -o /tmp/xray.zip
+    printf 'ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373  /tmp/xray.zip\n' | sha256sum -c -
+    python3 -m zipfile -e /tmp/xray.zip ~/xray
+    chmod +x ~/xray/xray
+    ~/xray/xray version | head -1
+fi
+
 # Self-update: ~/install-woodic.sh is a separate download and goes stale.
 # Fetch the latest installer from main and re-run it once.
 if [ -z "${WOODIC_INSTALL_UPDATED:-}" ] && command -v curl >/dev/null 2>&1; then
