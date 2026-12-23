@@ -76,6 +76,15 @@ def valid_host(host, port):
         return False
 
 
+def _port(parsed):
+    """urlsplit().port raises ValueError on malformed ports like '8080l';
+    treat any such line as invalid instead of crashing the whole run."""
+    try:
+        return parsed.port
+    except ValueError:
+        return None
+
+
 def parse_config(line, kind):
     """Return {'type', 'link', 'host', 'port'} or None."""
     line = line.strip().split('#', 1)[0].strip() if kind != 'vmess' else line.strip()
@@ -92,14 +101,21 @@ def parse_config(line, kind):
                 except UnicodeDecodeError:
                     return None
             _, _, addr = body.rpartition('@')
-            parsed = url.urlsplit('//' + addr)
+            try:
+                parsed = url.urlsplit('//' + addr)
+            except ValueError:
+                return None
         else:
-            parsed = url.urlsplit(line)
+            try:
+                parsed = url.urlsplit(line)
+            except ValueError:
+                return None
             if not parsed.username:
                 return None
-        if not parsed.hostname or not parsed.port or not valid_host(parsed.hostname, parsed.port):
+        port = _port(parsed)
+        if not parsed.hostname or not port or not valid_host(parsed.hostname, port):
             return None
-        return {'type': kind, 'link': line, 'host': parsed.hostname, 'port': int(parsed.port)}
+        return {'type': kind, 'link': line, 'host': parsed.hostname, 'port': port}
     if kind == 'vmess':
         if not line.lower().startswith('vmess://'):
             return None
@@ -123,10 +139,14 @@ def parse_config(line, kind):
         if bare:
             host, port = bare.groups()
         elif line.lower().startswith('socks5://'):
-            parsed = url.urlsplit(line)
-            if not parsed.hostname or not parsed.port:
+            try:
+                parsed = url.urlsplit(line)
+            except ValueError:
                 return None
-            host, port = parsed.hostname, parsed.port
+            port = _port(parsed)
+            if not parsed.hostname or not port:
+                return None
+            host, port = parsed.hostname, port
         else:
             return None
     if not valid_host(host, port):
@@ -270,6 +290,10 @@ def self_test():
     assert parse_config('vless://id-1@example.org:443', 'vless') is not None
     assert parse_config('vless://example.org:443', 'vless') is None  # no user id
     assert parse_config('ss://x@127.0.0.1:8388', 'ss') is None  # private IP
+    # Malformed ports must be skipped, never crash the run (regression).
+    assert parse_config('ss://x@example.org:8080l', 'ss') is None
+    assert parse_config('vless://id-1@example.org:443x', 'vless') is None
+    assert parse_config('socks5://example.org:1080x', 'socks5') is None
     vmess_body = base64.urlsafe_b64encode(
         json.dumps({'add': 'example.org', 'port': 443}).encode()).decode()
     assert parse_config('vmess://' + vmess_body, 'vmess')['host'] == 'example.org'
