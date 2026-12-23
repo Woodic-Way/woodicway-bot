@@ -92,10 +92,13 @@ fi
 # Xray-core for SS/VMess/VLESS (pinned; verify before trusting it).
 # Best effort only: GitHub CDN connections are often reset mid-download
 # from Iran, and a transient curl failure must not kill the whole run.
+# A working xray on PATH (e.g. from pkg) is used as-is, no download.
 # Partial downloads are kept for resume (-C -); a complete-but-corrupt
 # zip is dropped and re-fetched. If Xray still fails, woodic_daily.py
 # retries the download itself and SOCKS5 is tested regardless.
-if [ ! -x ~/xray/xray ] || ! ~/xray/xray version 2>/dev/null | grep -q '26.12.22'; then
+if command -v xray >/dev/null 2>&1 && xray version 2>/dev/null | grep -q '26.12.22'; then
+    echo "Xray 26.12.22 already on PATH: $(command -v xray)"
+elif [ ! -x ~/xray/xray ] || ! ~/xray/xray version 2>/dev/null | grep -q '26.12.22'; then
     echo "installing Xray 26.12.22 (android-arm64)..."
     mkdir -p ~/xray
     XRAY_OK=0
@@ -104,14 +107,19 @@ if [ ! -x ~/xray/xray ] || ! ~/xray/xray version 2>/dev/null | grep -q '26.12.22
         if curl -fsSL --http1.1 --retry 5 --retry-all-errors --retry-delay 3 -C - \
                 https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-android-arm64-v8a.zip \
                 -o ~/xray/xray.zip; then
-            if printf 'ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373  ~/xray/xray.zip\n' | sha256sum -c - >/dev/null 2>&1 \
-               && python3 -m zipfile -e ~/xray/xray.zip ~/xray \
-               && chmod +x ~/xray/xray \
-               && ~/xray/xray version 2>/dev/null | grep -q '26.12.22'; then
-                XRAY_OK=1
-                break
+            if printf 'ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373  ~/xray/xray.zip\n' | sha256sum -c - >/dev/null 2>&1; then
+                if python3 -m zipfile -e ~/xray/xray.zip ~/xray \
+                   && chmod +x ~/xray/xray \
+                   && ~/xray/xray version 2>/dev/null | grep -q '26.12.22'; then
+                    XRAY_OK=1
+                    break
+                fi
+                echo "Xray zip checksum OK but extract/version check failed; retrying fresh..." >&2
+            else
+                echo "Xray zip checksum mismatch (attempt $attempt/3):" >&2
+                sha256sum ~/xray/xray.zip >&2 || true
+                ls -l ~/xray/xray.zip >&2 || true
             fi
-            echo "Xray zip downloaded but checksum/extract failed; retrying fresh..." >&2
             rm -f ~/xray/xray.zip
         else
             echo "Xray download failed (attempt $attempt/3); keeping partial file for resume..." >&2
