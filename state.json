@@ -17,5 +17,7 @@
 "news_posted": [
 "sha256:73da4eceeb4e12186dfc282478221572d3dab315bf7de9dc39b51814ebe1df81"
 ],
-"news_next": 1
+"news_next": 1,
+"breaking_date": "2026-12-23",
+"breaking_count": 0
 }
