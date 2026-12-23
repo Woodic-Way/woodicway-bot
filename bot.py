@@ -800,7 +800,10 @@ def _load_news_state():
 
 
 def _collect_news_socks(state, iran):
-    """Reuse the proven SOCKS5 pipeline: local handshake, then Iran TCP."""
+    """Reuse the proven SOCKS5 pipeline: local handshake, then Iran TCP.
+    Returns (final, iran_ok). If the Iran check is unavailable or yields
+    fewer than NEWS_NEED, fall back to the local-alive list and say so in
+    the post instead of dropping the news entirely."""
     items = collect('socks5')
     posted = set(state['posted'])
     random.shuffle(items)
@@ -809,11 +812,14 @@ def _collect_news_socks(state, iran):
     log('[*] passed local checks:', len(final))
     if iran and len(final) >= NEWS_NEED:
         try:
-            final = iran_filter(final, NEWS_NEED)
+            checked = iran_filter(final, NEWS_NEED)
         except Exception as exc:
             log('[!] Iran check unavailable:', type(exc).__name__)
-            final = []
-    return final
+            checked = []
+        if len(checked) >= NEWS_NEED:
+            return checked, True
+        log(f'[!] Iran check gave {len(checked)}/{NEWS_NEED}; falling back to local-alive')
+    return final, False
 
 
 def _send_news_post(state, chosen, category, final, iran, advance_rotation=True):
@@ -866,12 +872,12 @@ def run_news():
         save_state(state)
         return
     log('[*] news selected:', chosen_category, '|', chosen['source'], '|', chosen['link'])
-    final = _collect_news_socks(state, iran)
+    final, iran_ok = _collect_news_socks(state, iran)
     if len(final) < NEWS_NEED:
         log(f'[!] insufficient SOCKS5 ({len(final)}/{NEWS_NEED}); no post')
         save_state(state)
         return
-    _send_news_post(state, chosen, chosen_category, final, iran)
+    _send_news_post(state, chosen, chosen_category, final, iran_ok)
 
 
 def run_breaking():
@@ -974,6 +980,8 @@ def self_test():
     news_msg = build_news_message(parsed[0], [sock, sock], True, '2024-12-23 · 10:00', 'iran')
     assert 'https://t.me/socks?server=8.8.8.8&amp;port=1080' in news_msg
     assert 'منبع: منبع تست' in news_msg and text_units(news_msg) <= 4096
+    fallback_msg = build_news_message(parsed[0], [sock, sock], False, '2024-12-23 · 10:00', 'iran')
+    assert 'بدون تست از ایران' in fallback_msg and '🇮🇷' not in fallback_msg
     # Breaking news: only fresh, high-scoring headlines qualify.
     breaking = {'title': 'زلزله ۵ ریشتر در تهران', 'link': 'https://example.org/quake',
                 'summary': '', 'source': 'منبع تست',
