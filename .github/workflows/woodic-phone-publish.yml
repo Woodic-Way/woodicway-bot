@@ -5,7 +5,7 @@ on:
     types: [woodic_test_results]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   publish:
@@ -167,3 +167,37 @@ jobs:
 
           print("SUCCESS: SOCKS5 as clickable messages; SS/VMess/VLESS as TXT files.")
           PYCODE
+      - name: Save manually tested SOCKS5 for news posts
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIGS_JSON: ${{ toJson(github.event.client_payload.configs) }}
+        run: |
+          python - <<'PY'
+          import os, json, base64, urllib.request, urllib.error
+          from datetime import datetime, timezone
+          configs = json.loads(os.environ.get('CONFIGS_JSON', '[]'))
+          socks = [x for x in configs if str(x.get('type','')).lower() == 'socks5' and str(x.get('link','')).startswith('https://t.me/socks?')]
+          if not socks:
+              print('No SOCKS5 in this dispatch; existing file unchanged.')
+              raise SystemExit(0)
+          unique, seen = [], set()
+          for x in socks:
+              link = x.get('link','')
+              if link not in seen:
+                  seen.add(link); unique.append({'type':'socks5','link':link})
+          doc = {'source':'manual_phone_test','updated_at':datetime.now(timezone.utc).isoformat(),'configs':unique}
+          path = 'data/phone-tested-socks5.json'
+          api = 'https://api.github.com/repos/' + os.environ['GITHUB_REPOSITORY'] + '/contents/' + path
+          headers = {'Authorization':'Bearer '+os.environ['GH_TOKEN'],'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'WoodicWay-phone-test'}
+          sha = None
+          try:
+              req = urllib.request.Request(api, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as r: sha = json.loads(r.read().decode()).get('sha')
+          except urllib.error.HTTPError as e:
+              if e.code != 404: raise
+          body = {'message':'Save manually tested SOCKS5 for news bot','content':base64.b64encode((json.dumps(doc,ensure_ascii=False,indent=2)+'\n').encode()).decode()}
+          if sha: body['sha'] = sha
+          req = urllib.request.Request(api,data=json.dumps(body).encode(),headers={**headers,'Content-Type':'application/json'},method='PUT')
+          with urllib.request.urlopen(req,timeout=30) as r: print('Saved phone-tested SOCKS5:',len(unique),'status:',r.status)
+          PY
