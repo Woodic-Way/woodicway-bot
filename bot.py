@@ -643,9 +643,9 @@ def build_news_message(item, socks_items, iran_ok, stamp, category):
                      f'  →  <a href="{html.escape(link)}">اتصال در تلگرام</a>')
     lines.append('')
     if iran_ok:
-        lines.append('🇮🇷 اتصال TCP از حداقل یک نود ایران برقرار شد.')
+        lines.append('📱 این دو SOCKS5 در تست دستی روی اینترنت گوشی تأیید شده‌اند.')
     else:
-        lines.append('🌐 بررسی از سرور گیت‌هاب؛ بدون تست از ایران.')
+        lines.append('⚠️ منبع تست دستی گوشی در دسترس نیست؛ انتشار خبر متوقف می‌شود.')
     lines.append('تست روی گیت‌هاب: SOCKS5 handshake')
     lines.append('📢 ' + html.escape(CHANNEL))
     return '\n'.join(lines)
@@ -670,9 +670,9 @@ def build_message(kind, items, iran_ok, stamp, offset=0, part=''):
     if lines[-1]:
         lines.append('')
     if iran_ok:
-        lines.append('🇮🇷 اتصال TCP از حداقل یک نود ایران برقرار شد.')
+        lines.append('📱 این دو SOCKS5 در تست دستی روی اینترنت گوشی تأیید شده‌اند.')
     else:
-        lines.append('🌐 بررسی از سرور گیت‌هاب؛ بدون تست از ایران.')
+        lines.append('⚠️ منبع تست دستی گوشی در دسترس نیست؛ انتشار خبر متوقف می‌شود.')
     if kind in CONFIGS or kind == 'mtproto':
         lines.append('فقط پورت بررسی شده؛ اتصال کامل تست نشده.')
     else:
@@ -799,28 +799,45 @@ def _load_news_state():
     return state
 
 
-def _collect_news_socks(state, iran):
-    """Reuse the proven SOCKS5 pipeline: local handshake, then Iran TCP.
-    Returns (final, iran_ok). If the Iran check is unavailable or yields
-    fewer than NEWS_NEED, fall back to the local-alive list and say so in
-    the post instead of dropping the news entirely."""
-    items = collect('socks5')
-    posted = set(state['posted'])
-    random.shuffle(items)
-    items.sort(key=lambda it: fingerprint(it['key']) in posted)
-    final = pick_alive(items, 'socks5', LOCAL_POOL if iran else NEWS_NEED)
-    log('[*] passed local checks:', len(final))
-    if iran and len(final) >= NEWS_NEED:
-        try:
-            checked = iran_filter(final, NEWS_NEED)
-        except Exception as exc:
-            log('[!] Iran check unavailable:', type(exc).__name__)
-            checked = []
-        if len(checked) >= NEWS_NEED:
-            return checked, True
-        log(f'[!] Iran check gave {len(checked)}/{NEWS_NEED}; falling back to local-alive')
-    return final, False
 
+def load_phone_tested_socks():
+    """Read SOCKS5 links saved by the manual phone tester; never collect or retest."""
+    import json
+    from datetime import datetime, timezone, timedelta
+    from urllib.parse import urlparse, parse_qs
+    raw_url = 'https://raw.githubusercontent.com/Woodic-Way/woodicway-bot/main/data/phone-tested-socks5.json'
+    try:
+        raw = download(raw_url)
+        if isinstance(raw, bytes): raw = raw.decode('utf-8', 'replace')
+        data = json.loads(raw)
+        if data.get('source') != 'manual_phone_test':
+            log('[!] SOCKS5 file is not from manual phone test')
+            return []
+        stamp = datetime.fromisoformat(str(data.get('updated_at','')).replace('Z','+00:00'))
+        if stamp.tzinfo is None: stamp = stamp.replace(tzinfo=timezone.utc)
+        age = datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)
+        if age > timedelta(hours=36) or age < timedelta(minutes=-5):
+            log('[!] Phone-tested SOCKS5 data is stale or timestamp invalid')
+            return []
+        result, seen = [], set()
+        for row in data.get('configs', []):
+            if str(row.get('type','')).lower() != 'socks5': continue
+            link = str(row.get('link',''))
+            if not link.startswith('https://t.me/socks?'): continue
+            q = parse_qs(urlparse(link).query)
+            host = (q.get('server') or [''])[0].strip()
+            port_s = (q.get('port') or [''])[0].strip()
+            if not host or not port_s.isdigit(): continue
+            port = int(port_s)
+            if not 1 <= port <= 65535 or (host,port) in seen: continue
+            seen.add((host,port))
+            result.append(make(host,port))
+            if len(result) >= NEWS_NEED: break
+        log('[*] Loaded phone-tested SOCKS5:',len(result))
+        return result
+    except Exception as exc:
+        log('[!] Cannot load phone-tested SOCKS5:',type(exc).__name__,str(exc)[:160])
+        return []
 
 def _send_news_post(state, chosen, category, final, iran, advance_rotation=True):
     """Send one news+SOCKS5 post and record state. Returns True only if sent."""
@@ -872,7 +889,8 @@ def run_news():
         save_state(state)
         return
     log('[*] news selected:', chosen_category, '|', chosen['source'], '|', chosen['link'])
-    final, iran_ok = _collect_news_socks(state, iran)
+    final = load_phone_tested_socks()
+    iran_ok = bool(final)
     if len(final) < NEWS_NEED:
         log(f'[!] insufficient SOCKS5 ({len(final)}/{NEWS_NEED}); no post')
         save_state(state)
@@ -913,7 +931,8 @@ def run_breaking():
                      if matches_category(chosen, c)), 'world')
     log('[*] breaking selected:', category, '| score:', importance_score(chosen),
         '|', chosen['source'], '|', chosen['link'])
-    final = _collect_news_socks(state, iran)
+    final = load_phone_tested_socks()
+    iran = bool(final)
     if len(final) < NEWS_NEED:
         log(f'[!] insufficient SOCKS5 ({len(final)}/{NEWS_NEED}); no post')
         save_state(state)
