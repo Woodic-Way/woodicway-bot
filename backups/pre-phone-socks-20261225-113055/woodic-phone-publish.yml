@@ -1,0 +1,169 @@
+name: Woodic Phone Tested Configs
+
+on:
+  repository_dispatch:
+    types: [woodic_test_results]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send separate protocol posts
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CONFIGS_JSON: ${{ toJson(github.event.client_payload.configs) }}
+          TESTED: ${{ github.event.client_payload.tested }}
+        run: |
+          python - <<'PYCODE'
+          import os, json, urllib.request
+          from datetime import datetime, timezone
+
+          configs = json.loads(os.environ.get("CONFIGS_JSON", "[]"))
+          groups = {
+              "socks5": [],
+              "ss": [],
+              "vmess": [],
+              "vless": []
+          }
+
+          prefixes = {
+              "socks5": "https://t.me/socks?",
+              "ss": "ss://",
+              "vmess": "vmess://",
+              "vless": "vless://"
+          }
+
+          for item in configs:
+              if not isinstance(item, dict):
+                  continue
+              kind = item.get("type")
+              link = str(item.get("link", "")).strip()
+              if kind in groups and link.startswith(prefixes[kind]):
+                  if link not in groups[kind]:
+                      groups[kind].append(link)
+
+          titles = {
+              "socks5": "SOCKS5 - Telegram",
+              "ss": "Shadowsocks - v2rayNG",
+              "vmess": "VMess - v2rayNG",
+              "vless": "VLESS - v2rayNG"
+          }
+
+          token = os.environ["BOT_TOKEN"]
+          now = datetime.now(timezone.utc)
+          tested = os.environ.get("TESTED", "unknown")
+
+          def send_document(kind, links):
+              title = titles[kind]
+              filename = "WoodicWay-" + kind + "-" + now.strftime("%Y%m%d-%H%M") + ".txt"
+              content = (
+                  "WoodicWay | @WoodicWay\n"
+                  + "Date (UTC): " + now.strftime("%Y-%m-%d %H:%M") + "\n"
+                  + "Tested on phone: " + tested + "\n"
+                  + title + "\n"
+                  + "Verified configs: " + str(len(links)) + "\n\n"
+                  + "\n".join(links) + "\n"
+              ).encode("utf-8")
+
+              caption = (
+                  "⚡ کانفیگ‌های تأییدشده روی اینترنت گوشی\n"
+                  + title + ": " + str(len(links)) + "\n"
+                  + "WoodicWay | @WoodicWay"
+              )
+
+              boundary = "----WoodicWayBoundary2026"
+              parts = []
+
+              def field(name, value):
+                  parts.append(
+                      (f"--{boundary}\r\n"
+                       f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+                       f"{value}\r\n").encode()
+                  )
+
+              field("chat_id", "@WoodicWay")
+              field("caption", caption)
+              parts.append(
+                  (f"--{boundary}\r\n"
+                   f'Content-Disposition: form-data; name="document"; filename="{filename}"\r\n'
+                   "Content-Type: text/plain; charset=utf-8\r\n\r\n").encode()
+                  + content + b"\r\n"
+              )
+              parts.append(f"--{boundary}--\r\n".encode())
+
+              req = urllib.request.Request(
+                  "https://api.telegram.org/bot" + token + "/sendDocument",
+                  data=b"".join(parts),
+                  headers={"Content-Type": "multipart/form-data; boundary=" + boundary}
+              )
+              with urllib.request.urlopen(req, timeout=60) as response:
+                  result = json.loads(response.read())
+              if not result.get("ok"):
+                  raise RuntimeError("Telegram rejected " + kind)
+              print("SENT:", kind, "count:", len(links))
+
+          def send_socks_messages(links):
+              header = (
+                  "⚡ SOCKS5 | کانفیگ‌های تست‌شده روی اینترنت گوشی\n"
+                  + "تعداد سالم: " + str(len(links)) + "\n"
+                  + "Date (UTC): " + now.strftime("%Y-%m-%d %H:%M") + "\n"
+                  + "WoodicWay | @WoodicWay\n\n"
+              )
+
+              chunks = []
+              current = header
+
+              for link in links:
+                  line = link + "\n"
+                  if len(current) + len(line) > 3900:
+                      chunks.append(current.rstrip())
+                      current = header
+                  current += line
+
+              if current.strip():
+                  chunks.append(current.rstrip())
+
+              for index, chunk in enumerate(chunks, 1):
+                  payload = {
+                      "chat_id": "@WoodicWay",
+                      "text": chunk,
+                      "disable_web_page_preview": True
+                  }
+
+                  req = urllib.request.Request(
+                      "https://api.telegram.org/bot" + token + "/sendMessage",
+                      data=json.dumps(payload).encode("utf-8"),
+                      headers={"Content-Type": "application/json"}
+                  )
+
+                  with urllib.request.urlopen(req, timeout=60) as response:
+                      result = json.loads(response.read())
+
+                  if not result.get("ok"):
+                      raise RuntimeError(
+                          "Telegram rejected SOCKS5 message " + str(index)
+                      )
+
+                  print("SENT: socks5 message", index)
+
+          sent = 0
+
+          for kind in ("socks5", "ss", "vmess", "vless"):
+              if groups[kind]:
+                  if kind == "socks5":
+                      send_socks_messages(groups[kind])
+                  else:
+                      send_document(kind, groups[kind])
+
+                  sent += 1
+              else:
+                  print("SKIPPED EMPTY:", kind)
+
+          if not sent:
+              raise SystemExit("No verified configs to publish.")
+
+          print("SUCCESS: SOCKS5 as clickable messages; SS/VMess/VLESS as TXT files.")
+          PYCODE
