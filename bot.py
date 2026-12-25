@@ -1000,7 +1000,7 @@ def self_test():
     assert 'https://t.me/socks?server=8.8.8.8&amp;port=1080' in news_msg
     assert 'منبع: منبع تست' in news_msg and text_units(news_msg) <= 4096
     fallback_msg = build_news_message(parsed[0], [sock, sock], False, '2024-12-23 · 10:00', 'iran')
-    assert 'بدون تست از ایران' in fallback_msg and '🇮🇷' not in fallback_msg
+    assert 'منبع تست دستی گوشی در دسترس نیست' in fallback_msg and '🇮🇷' not in fallback_msg
     # Breaking news: only fresh, high-scoring headlines qualify.
     breaking = {'title': 'زلزله ۵ ریشتر در تهران', 'link': 'https://example.org/quake',
                 'summary': '', 'source': 'منبع تست',
