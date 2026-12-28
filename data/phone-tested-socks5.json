@@ -1,10 +1,10 @@
 {
   "source": "manual_phone_test",
-  "updated_at": "2026-12-27T17:18:31.717246+00:00",
+  "updated_at": "2026-12-28T16:52:08.129914+00:00",
   "configs": [
     {
       "type": "socks5",
-      "link": "https://t.me/socks?server=43.163.112.81&port=1080"
+      "link": "https://t.me/socks?server=57.128.231.218&port=1005"
     },
     {
       "type": "socks5",
@@ -12,27 +12,23 @@
     },
     {
       "type": "socks5",
+      "link": "https://t.me/socks?server=46.232.249.209&port=40001"
+    },
+    {
+      "type": "socks5",
+      "link": "https://t.me/socks?server=157.90.113.23&port=9052"
+    },
+    {
+      "type": "socks5",
+      "link": "https://t.me/socks?server=94.183.150.152&port=1080"
+    },
+    {
+      "type": "socks5",
       "link": "https://t.me/socks?server=57.128.231.218&port=1007"
     },
     {
       "type": "socks5",
-      "link": "https://t.me/socks?server=209.97.150.167&port=1080"
-    },
-    {
-      "type": "socks5",
-      "link": "https://t.me/socks?server=43.198.26.236&port=1080"
-    },
-    {
-      "type": "socks5",
-      "link": "https://t.me/socks?server=195.13.182.211&port=8080"
-    },
-    {
-      "type": "socks5",
-      "link": "https://t.me/socks?server=123.58.219.171&port=10808"
-    },
-    {
-      "type": "socks5",
-      "link": "https://t.me/socks?server=57.128.231.218&port=1005"
+      "link": "https://t.me/socks?server=43.134.48.140&port=443"
     },
     {
       "type": "socks5",
@@ -40,7 +36,11 @@
     },
     {
       "type": "socks5",
-      "link": "https://t.me/socks?server=43.134.48.140&port=443"
+      "link": "https://t.me/socks?server=79.137.160.138&port=1080"
+    },
+    {
+      "type": "socks5",
+      "link": "https://t.me/socks?server=5.181.158.54&port=1080"
     }
   ]
 }
