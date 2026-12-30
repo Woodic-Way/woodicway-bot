@@ -166,6 +166,20 @@
       });
     }
 
+    // فیتینگ نصب دیواری (فقط کابینت هوایی): ۲ قطعه به طول عرض داخلی و عرض ۸ سانت
+    if (type === 'wall') {
+      parts.push({
+        name: 'فیتینگ (نصب به دیوار)',
+        note: 'ابعاد ' + fmt(innerW) + ' × ۸ سانت، ۲ عدد',
+        edge: 'بدون نوار',
+        len: innerW,
+        wid: 80,
+        qty: 2,
+        mat: `MDF ${T}mm`,
+        bandMm: 0
+      });
+    }
+
     // Shelves
     if (shelves > 0) {
       parts.push({
