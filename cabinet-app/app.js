@@ -3,10 +3,10 @@
   const STORAGE_KEY = 'woodicway_cabinet_project_v1';
 
   const PRESETS = {
-    base:   { label: 'زمینی',     name: 'یونیت زمینی', w: 600, h: 720,  d: 550, doors: 2, shelves: 1, drawers: 0 },
+    base:   { label: 'زمینی',     name: 'یونیت زمینی', w: 600, h: 720,  d: 540, doors: 2, shelves: 1, drawers: 0 },
     wall:   { label: 'دیواری',    name: 'یونیت دیواری', w: 800, h: 700,  d: 300, doors: 2, shelves: 1, drawers: 0 },
     tall:   { label: 'قدی / کمد', name: 'کمد قدی',     w: 600, h: 2100, d: 580, doors: 2, shelves: 4, drawers: 0 },
-    drawer: { label: 'یونیت کشو', name: 'یونیت کشو',   w: 600, h: 720,  d: 550, doors: 0, shelves: 0, drawers: 3 }
+    drawer: { label: 'یونیت کشو', name: 'یونیت کشو',   w: 600, h: 720,  d: 540, doors: 0, shelves: 0, drawers: 3 }
   };
 
   let state = {
@@ -133,10 +133,10 @@
       // Bottom panel (کف کامل زیر بدنه)
       parts.push({
         name: 'کف یونیت',
-        note: 'کف کامل روی کف؛ بدنه‌ها روی آن می‌نشینند؛ عمق = عمق کابینت − ۱ سانت',
+        note: 'کف کامل روی کف؛ بدنه‌ها روی آن می‌نشینند',
         edge: 'PVC ۱ طول',
         len: W,
-        wid: D - 10,
+        wid: D,
         qty: 1,
         mat: `MDF ${T}mm`,
         bandMm: W
