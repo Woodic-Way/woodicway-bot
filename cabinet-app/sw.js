@@ -1,4 +1,4 @@
-const CACHE_NAME = 'woodicway-cabinet-v1';
+const CACHE_NAME = 'woodicway-cabinet-v2';
 const ASSETS = [
   './',
   './index.html',
