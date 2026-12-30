@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#d97706" />
+  <title>محاسبه‌گر کابینت MDF | WoodicWay</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="app-header">
+      <div class="brand">
+        <img src="icon.svg" alt="WoodicWay" />
+        <div>
+          <h1>محاسبه‌گر کابینت MDF</h1>
+          <span>WoodicWay • محاسبه دقیق لیست برش</span>
+        </div>
+      </div>
+      <div class="unit-toggle" aria-label="واحد اندازه‌گیری">
+        <button id="unitCm" class="active" data-unit="cm">cm</button>
+        <button id="unitMm" data-unit="mm">mm</button>
+      </div>
+    </header>
+
+    <!-- View 1: Calculator -->
+    <section id="view-calc" class="view active">
+      <div class="card">
+        <div class="card-title">
+          <span>نوع کابینت</span>
+        </div>
+        <div class="type-grid">
+          <button class="type-btn active" data-type="base">
+            🗄️
+            <strong>کابینت زمینی</strong>
+            <small>کلاف‌دار + درب</small>
+          </button>
+          <button class="type-btn" data-type="wall">
+            🪟
+            <strong>کابینت دیواری</strong>
+            <small>بدنه کامل + طبقه</small>
+          </button>
+          <button class="type-btn" data-type="tall">
+            🚪
+            <strong>قدی / کمد</strong>
+            <small>ارتفاع بلند</small>
+          </button>
+          <button class="type-btn" data-type="drawer">
+            🗃️
+            <strong>یونیت کشو</strong>
+            <small>کشو و ریل ساچمه‌ای</small>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>پیش‌نمایش دوبعدی</span>
+          <span id="previewTypeLabel" style="color: var(--text-muted); font-size: 0.74rem;">زمینی</span>
+        </div>
+        <div class="preview-box">
+          <svg id="cabinetSvg" viewBox="0 0 240 160" aria-label="پیش‌نمایش کابینت"></svg>
+          <div id="previewMeta" class="preview-meta">60 × 72 × 55 cm</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>ابعاد خارجی (<span class="unit-label">سانتی‌متر</span>)</span>
+        </div>
+        <div class="form-grid three">
+          <div class="field">
+            <label for="inpWidth">عرض (W)</label>
+            <input id="inpWidth" type="number" step="0.1" value="60" inputmode="decimal" />
+          </div>
+          <div class="field">
+            <label for="inpHeight">ارتفاع (H)</label>
+            <input id="inpHeight" type="number" step="0.1" value="72" inputmode="decimal" />
+          </div>
+          <div class="field">
+            <label for="inpDepth">عمق (D)</label>
+            <input id="inpDepth" type="number" step="0.1" value="55" inputmode="decimal" />
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>تنظیمات ورق و جزئیات</span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="inpName">نام یونیت</label>
+            <input id="inpName" type="text" value="یونیت زمینی ۱" style="text-align:right;font-weight:600;" />
+          </div>
+          <div class="field">
+            <label for="inpThickness">ضخامت MDF (میلی‌متر)</label>
+            <select id="inpThickness">
+              <option value="16" selected>16 میلی‌متر</option>
+              <option value="18">18 میلی‌متر</option>
+              <option value="19">19 میلی‌متر</option>
+              <option value="25">25 میلی‌متر</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="inpBand">ضخامت نوار PVC (mm)</label>
+            <select id="inpBand">
+              <option value="0.5">۰.۵ میلی‌متر</option>
+              <option value="1" selected>۱ میلی‌متر</option>
+              <option value="1.5">۱.۵ میلی‌متر</option>
+              <option value="2">۲ میلی‌متر</option>
+            </select>
+          </div>
+          <div class="field" id="doorsField">
+            <label for="inpDoors">تعداد درب</label>
+            <select id="inpDoors">
+              <option value="0">بدون درب</option>
+              <option value="1">۱ درب</option>
+              <option value="2" selected>۲ درب</option>
+            </select>
+          </div>
+          <div class="field" id="shelvesField">
+            <label for="inpShelves">تعداد طبقه داخلی</label>
+            <input id="inpShelves" type="number" min="0" max="10" value="1" inputmode="numeric" />
+          </div>
+          <div class="field" id="drawersField" style="display:none;">
+            <label for="inpDrawers">تعداد کشو</label>
+            <input id="inpDrawers" type="number" min="1" max="8" value="3" inputmode="numeric" />
+          </div>
+          <div class="field">
+            <label for="inpGap">بادخور / درز درب (mm)</label>
+            <input id="inpGap" type="number" min="0" max="6" step="0.5" value="2" inputmode="decimal" />
+          </div>
+          <div class="field">
+            <label for="inpBack">پشت‌کابینتی</label>
+            <select id="inpBack">
+              <option value="3" selected>فیبر ۳ میل</option>
+              <option value="8">MDF ۸ میل</option>
+              <option value="0">بدون پشت</option>
+            </select>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="btnCalc" class="btn btn-primary">مشاهده لیست برش</button>
+          <button id="btnAddProject" class="btn btn-secondary">افزودن به پروژه</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 2: Cut List -->
+    <section id="view-cutlist" class="view">
+      <div class="stats-grid">
+        <div class="stat">
+          <div id="statParts" class="val">0</div>
+          <div class="lbl">تعداد کل قطعه</div>
+        </div>
+        <div class="stat">
+          <div id="statArea" class="val">0</div>
+          <div class="lbl">مساحت (مترمربع)</div>
+        </div>
+        <div class="stat">
+          <div id="statSheets" class="val">0</div>
+          <div class="lbl">ورق ۳۶۶×۱۸۳</div>
+        </div>
+        <div class="stat">
+          <div id="statBand" class="val">0</div>
+          <div class="lbl">متر نوار PVC</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>لیست برش یونیت فعلی</span>
+          <span id="cutListUnitBadge" style="font-size:0.74rem;color:var(--text-muted);">واحد: cm</span>
+        </div>
+        <div id="cutListContainer" class="cut-list"></div>
+        <div class="btn-row">
+          <button id="btnCopyCut" class="btn btn-primary">کپی لیست برش</button>
+          <button id="btnAddFromCut" class="btn btn-secondary">ذخیره در پروژه</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 3: Saved Project -->
+    <section id="view-project" class="view">
+      <div class="stats-grid">
+        <div class="stat">
+          <div id="projUnits" class="val">0</div>
+          <div class="lbl">تعداد یونیت</div>
+        </div>
+        <div class="stat">
+          <div id="projArea" class="val">0</div>
+          <div class="lbl">مساحت کل (متر²)</div>
+        </div>
+        <div class="stat">
+          <div id="projSheets" class="val">0</div>
+          <div class="lbl">تخمین ورق</div>
+        </div>
+        <div class="stat">
+          <div id="projBand" class="val">0</div>
+          <div class="lbl">متر نوار کل</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>کابینت‌های ذخیره‌شده پروژه</span>
+        </div>
+        <div id="projectList"></div>
+        <div class="btn-row">
+          <button id="btnCopyProject" class="btn btn-primary">کپی کل لیست پروژه</button>
+          <button id="btnClearProject" class="btn btn-danger">پاک کردن همه</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Bottom Navigation -->
+  <nav class="bottom-nav">
+    <button class="nav-item active" data-target="view-calc">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <rect x="4" y="2" width="16" height="20" rx="2"/>
+        <line x1="8" y1="6" x2="16" y2="6"/>
+        <line x1="8" y1="11" x2="10" y2="11"/>
+        <line x1="14" y1="11" x2="16" y2="11"/>
+        <line x1="8" y1="15" x2="10" y2="15"/>
+        <line x1="14" y1="15" x2="16" y2="15"/>
+      </svg>
+      <span>محاسبه‌گر</span>
+    </button>
+    <button class="nav-item" data-target="view-cutlist">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>
+        <rect x="9" y="3" width="6" height="4" rx="1"/>
+        <line x1="9" y1="12" x2="15" y2="12"/>
+        <line x1="9" y1="16" x2="13" y2="16"/>
+      </svg>
+      <span>لیست برش</span>
+    </button>
+    <button class="nav-item" data-target="view-project">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+      </svg>
+      <span>پروژه من</span>
+    </button>
+  </nav>
+
+  <div id="toast" class="toast">انجام شد!</div>
+
+  <script src="app.js"></script>
+</body>
+</html>
