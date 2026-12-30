@@ -156,10 +156,10 @@
       // Wall / Tall: Full bottom and top
       parts.push({
         name: 'کف و سقف یونیت',
-        note: 'بین دو بدنه',
+        note: type === 'wall' ? 'بین دو بدنه؛ عمق = عمق کابینت − ۲ سانت' : 'بین دو بدنه',
         edge: 'PVC ۱ طول',
         len: innerW,
-        wid: D,
+        wid: type === 'wall' ? D - 20 : D,
         qty: 2,
         mat: `MDF ${T}mm`,
         bandMm: innerW
@@ -269,10 +269,10 @@
     if (back === 3) {
       parts.push({
         name: 'پشت‌کابینتی (میخ‌خور)',
-        note: 'فیبر ۳ میل با ۴ میلی‌متر بادخور',
+        note: 'فیبر ۳ میل؛ ارتفاع −۸ و عرض −۱۶ میلی‌متر',
         edge: 'بدون نوار',
-        len: Math.max(100, H - 4),
-        wid: Math.max(100, W - 4),
+        len: Math.max(100, H - 8),
+        wid: Math.max(100, W - 16),
         qty: 1,
         mat: 'فیبر 3mm',
         bandMm: 0
